@@ -1,0 +1,52 @@
+[workspace]
+
+[package]
+name = "cog-gamepad-in"
+version = "0.1.0"
+edition = "2021"
+description = "Reads any HID joystick or gamepad (gilrs natively, the browser Gamepad API on wasm) and publishes its axes, buttons and hats as gamepad.frame.v1, fail-honest"
+publish = false
+
+# A library with everything except platform I/O, and a thin binary over it (the
+# cog-ecg-scope pattern). cdylib is for the wasm build, rlib for the binary and the tests.
+[lib]
+name = "cog_gamepad_in"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "cog-gamepad-in"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# `gilrs` is approved for this cog only (T8L plan, decision 2). It is not in the workspace
+# manifest. Default features keep the Windows Gaming Input backend on Windows (see
+# docs/adrs/ADR-190-gamepad-in.md for its window requirement). Not built for wasm: the
+# browser build reads the Gamepad API instead.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs = "0.11"
+
+# The cogbus is a Unix socket with SCM_RIGHTS (ADR-122), so its client and libc exist on
+# Unix only. Windows builds and runs with stdout JSON lines alone.
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Gamepad", "GamepadButton", "Navigator", "Window"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Same shape as the workspace's release-wasm profile; a standalone cog needs its own.
+[profile.release-wasm]
+inherits = "release"
+opt-level = "z"

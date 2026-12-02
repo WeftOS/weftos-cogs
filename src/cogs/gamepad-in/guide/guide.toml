@@ -1,0 +1,32 @@
+# Guide for gamepad-in (WeftOS ADR-104 sensor-guide format, schema 1).
+# Pages are Markdown files next to this one (guide/<page>.md).
+
+schema = 1
+title = "Game controller input"
+sensor = "Any USB or Bluetooth HID joystick or gamepad, read through gilrs"
+cog = "gamepad-in"
+cog_version = "0.1.0"
+medical = false
+pages = ["start", "setup", "troubleshoot", "api"]
+
+[links]
+cog_installed = "setup"
+cog_running = "setup"
+no_device = "troubleshoot"
+frames = "api"
+
+[[flow]]
+name = "Controller"
+detail = "USB or Bluetooth HID"
+
+[[flow]]
+name = "gilrs (or the browser Gamepad API)"
+detail = "axes, buttons, hats"
+
+[[flow]]
+name = "Frame builder"
+detail = "normalise, order by code"
+
+[[flow]]
+name = "Outputs"
+detail = "stdout JSON lines, cogbus input.gamepad.frame"
