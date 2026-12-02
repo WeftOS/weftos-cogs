@@ -6,6 +6,10 @@ pub const BAUD_DEFAULT: u32 = 460_800;
 pub const BAUD_WINDOWS_FIRST: u32 = 420_000;
 const BAUDS: [u32; 2] = [BAUD_WINDOWS_FIRST, BAUD_DEFAULT];
 const DEFAULT_NAME: &str = "t8l0";
+/// The vendor page reads the raw channels every 20 ms (spec, command `02`); that is the default.
+pub const CHANNELS_HZ_DEFAULT: u32 = 50;
+/// The session spaces frames at least 20 ms apart, so a faster read could not be honoured.
+pub const CHANNELS_HZ_MAX: u32 = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -16,6 +20,12 @@ pub struct Config {
     /// Source id on the cogbus topics (`radio.t8l.state/<name>`).
     pub name: String,
     pub bus: Option<String>,
+    /// The one bus source whose `radio.t8l.cmd/<source>` commands are accepted. `None`: the cog
+    /// takes no commands from the bus (stdin still works).
+    pub cmd_source: Option<String>,
+    /// Publish the radio's raw channels as `input.gamepad.frame` (`gamepad.frame.v1`).
+    pub channels: bool,
+    pub channels_hz: u32,
 }
 
 /// `windows` selects the device-path rule; the binary passes `cfg!(windows)`.
@@ -31,7 +41,11 @@ pub fn parse_args(
         baud: None,
         name: DEFAULT_NAME.into(),
         bus: None,
+        cmd_source: None,
+        channels: false,
+        channels_hz: CHANNELS_HZ_DEFAULT,
     };
+    let mut channels_hz_given = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -57,6 +71,23 @@ pub fn parse_args(
                 validate_name(&v)?;
                 cfg.name = v;
             }
+            "--channels" => cfg.channels = true,
+            "--channels-hz" => {
+                let v = value()?;
+                cfg.channels_hz = v
+                    .parse()
+                    .ok()
+                    .filter(|hz| (1..=CHANNELS_HZ_MAX).contains(hz))
+                    .ok_or(format!(
+                        "--channels-hz must be 1..={CHANNELS_HZ_MAX}, got {v:?}"
+                    ))?;
+                channels_hz_given = true;
+            }
+            "--cmd-source" => {
+                let v = value()?;
+                validate_name(&v).map_err(|e| e.replace("--name", "--cmd-source"))?;
+                cfg.cmd_source = Some(v);
+            }
             "--bus" => {
                 let v = value()?;
                 if v.is_empty() || v.len() > 4096 || v.contains('\0') {
@@ -76,6 +107,15 @@ pub fn parse_args(
                 .into(),
         );
     }
+    if cfg.cmd_source.is_some() && cfg.bus.is_none() {
+        return Err("--cmd-source names a bus source and needs --bus (or WEFTOS_COGBUS)".into());
+    }
+    if channels_hz_given && !cfg.channels {
+        return Err("--channels-hz needs --channels".into());
+    }
+    if cfg.channels && cfg.once {
+        return Err("--channels is a stream and cannot be combined with --once".into());
+    }
     if cfg.simulate && (cfg.device.is_some() || cfg.baud.is_some()) {
         return Err("--simulate takes no --device or --baud".into());
     }
@@ -85,8 +125,9 @@ pub fn parse_args(
     Ok(cfg)
 }
 
-/// Windows: `COM1`..`COM999`, optionally with the `\\.\` prefix. Elsewhere: a path under
-/// `/dev/` with no traversal and only printable ASCII.
+/// Windows: `COM1`..`COM999`, optionally with the `\\.\` prefix. Elsewhere: a serial
+/// device node, `/dev/tty*`, `/dev/cu.*` or `/dev/serial/by-id/*`, with no traversal and only
+/// printable ASCII. Any other path under `/dev/` (a disk, memory, a pty master) is refused.
 pub fn validate_device(path: &str, windows: bool) -> Result<(), String> {
     let ok = if windows {
         let name = path.strip_prefix(r"\\.\").unwrap_or(path);
@@ -96,8 +137,14 @@ pub fn validate_device(path: &str, windows: bool) -> Result<(), String> {
             && digits.bytes().all(|b| b.is_ascii_digit())
             && !digits.starts_with('0')
     } else {
-        path.starts_with("/dev/")
+        // The part after the prefix: at least one character and no further directory level.
+        let leaf = |prefix: &str| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+        };
+        (leaf("/dev/tty") || leaf("/dev/cu.") || leaf("/dev/serial/by-id/"))
             && path.len() <= 128
+            && path != "/dev/tty"
             && !path.split('/').any(|c| c == "..")
             && path.bytes().all(|b| b.is_ascii_graphic())
     };
@@ -106,7 +153,9 @@ pub fn validate_device(path: &str, windows: bool) -> Result<(), String> {
     } else if windows {
         Err(format!("--device must be COM1..COM999, got {path:?}"))
     } else {
-        Err(format!("--device must be a path under /dev/, got {path:?}"))
+        Err(format!(
+            "--device must be /dev/tty*, /dev/cu.* or /dev/serial/by-id/*, got {path:?}"
+        ))
     }
 }
 
@@ -241,5 +290,75 @@ mod tests {
         assert!(parse_args(&a, true, Some("/run/cogbus.sock".into())).is_err());
         assert!(parse_args(&args(&["--simulate", "--bus", "x"]), true, None).is_err());
         assert!(parse_args(&a, true, None).is_ok());
+    }
+
+    #[test]
+    fn only_serial_device_nodes_are_accepted_on_unix() {
+        for bad in [
+            "/dev/null",
+            "/dev/zero",
+            "/dev/mem",
+            "/dev/sda",
+            "/dev/disk0",
+            "/dev/ptmx",
+            "/dev/tty",
+            "/dev/cu",
+            "/dev/cu.",
+            "/dev/ttyACM0/x",
+            "/dev/tty/../sda",
+            "/dev/serial/by-id/",
+            "/dev/serial/by-id/a/b",
+            "/dev/serial/by-path/pci-0000",
+            "/dev/pts/0",
+        ] {
+            assert!(validate_device(bad, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn channels_are_off_by_default_at_50_hz() {
+        let c = parse(&["--simulate"]).unwrap();
+        assert!(!c.channels);
+        assert_eq!(c.channels_hz, 50);
+        let c = parse(&["--simulate", "--channels"]).unwrap();
+        assert!(c.channels);
+        assert_eq!(c.channels_hz, 50);
+        let c = parse(&["--simulate", "--channels", "--channels-hz", "25"]).unwrap();
+        assert_eq!(c.channels_hz, 25);
+    }
+
+    #[test]
+    fn channel_rate_and_combinations_are_checked() {
+        for bad in ["0", "51", "-1", "x", "", "1000"] {
+            assert!(
+                parse(&["--simulate", "--channels", "--channels-hz", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parse(&["--simulate", "--channels-hz", "10"]).is_err());
+        assert!(parse(&["--simulate", "--channels", "--once"]).is_err());
+        assert!(parse(&["--simulate", "--channels", "--channels-hz"]).is_err());
+    }
+
+    #[test]
+    fn the_command_source_is_one_named_source_and_needs_a_bus() {
+        let c = parse(&[
+            "--simulate",
+            "--bus",
+            "/run/b.sock",
+            "--cmd-source",
+            "scope0",
+        ])
+        .unwrap();
+        assert_eq!(c.cmd_source.as_deref(), Some("scope0"));
+        assert_eq!(parse(&["--simulate"]).unwrap().cmd_source, None);
+        for bad in ["*", "a/b", "", "a b", "radio.t8l"] {
+            assert!(
+                parse(&["--simulate", "--bus", "/run/b.sock", "--cmd-source", bad]).is_err(),
+                "{bad:?}"
+            );
+        }
+        let e = parse(&["--simulate", "--cmd-source", "scope0"]).unwrap_err();
+        assert!(e.contains("--bus"), "{e}");
     }
 }

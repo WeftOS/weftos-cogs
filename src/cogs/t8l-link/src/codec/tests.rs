@@ -1,7 +1,7 @@
 //! Spec vectors V1..V14, round trips, and the refusals.
 
 use super::command::{CALIBRATION_TAIL, MAX_RAW_ARGS};
-use super::decoder::{min_len, KNOWN_IDS};
+use super::decoder::{max_len, min_len, KNOWN_IDS};
 use super::response::{DeviceInfo, DEVICE_INFO_DATA_LEN};
 use super::*;
 use crate::vectors::*;
@@ -40,24 +40,25 @@ fn v2_empty_payload_response() {
 }
 
 #[test]
-fn v3_max_length_response() {
+fn v3_max_length_response_is_encodable_but_not_a_plausible_frame() {
+    // The widest frame the wire format can carry: LEN = 0xFF, 254 data bytes.
     let data: Vec<u8> = (0..=253).collect();
     let mut bytes = vec![0x44, 0xFF];
     bytes.extend_from_slice(&data);
     bytes.push(0x3B);
     assert_eq!(bytes.len(), 257);
     assert_eq!(crc8(&data), 0x3B);
-    let frames = decode_all(&bytes);
-    assert_eq!(
-        frames,
-        vec![Frame {
-            cmd: 0x44,
-            data: data.clone()
-        }]
-    );
     assert_eq!(encode_response(0x44, &data).unwrap(), bytes);
     // 255 data bytes would need LEN = 256.
     assert!(encode_response(0x44, &[0u8; 255]).is_err());
+    // The decoder caps LEN per id (see `max_len`), and a channel map is nowhere near 255 long,
+    // so this is read as a stray `44` followed by noise: no frame comes out of it.
+    let mut d = Decoder::new();
+    assert!(d.push(&bytes).is_empty());
+    assert_eq!(d.stats().frames, 0);
+    // The same payload under an id with a wider cap (`FF`, up to 189) is cut off at the cap:
+    // 254 data bytes do not fit it either.
+    assert!(max_len(0xFF).unwrap() < 255);
 }
 
 #[test]
@@ -89,6 +90,20 @@ fn v14_info() -> DeviceInfo {
         panic!("not device info");
     };
     i
+}
+
+#[test]
+fn the_secret_key_byte_is_reported_as_present_or_not_and_never_as_a_value() {
+    let mut f = one_response(V14);
+    for (byte, present) in [(0u8, false), (1, true), (0xA7, true)] {
+        f.data[146] = byte;
+        let Response::DeviceInfo(i) = Response::parse(&f).unwrap() else {
+            panic!("not device info");
+        };
+        let v = serde_json::to_value(&i).unwrap();
+        assert_eq!(v["secret_key_present"], present, "byte {byte:#x}");
+        assert!(v.get("secret_key").is_none(), "byte {byte:#x}: {v}");
+    }
 }
 
 #[test]
@@ -217,7 +232,9 @@ fn every_vector_has_a_valid_crc_or_none() {
 fn every_known_id_round_trips_at_its_minimum_and_maximum_length() {
     for &id in &KNOWN_IDS {
         let min = usize::from(min_len(id).unwrap()) - 1;
-        for n in [min, min + 1, 254] {
+        // LEN counts the CRC byte, so the longest DATA the decoder accepts is max_len - 1.
+        let max = usize::from(max_len(id).unwrap()) - 1;
+        for n in [min, min + 1, max] {
             let data: Vec<u8> = (0..n).map(|i| (i * 7 + 3) as u8).collect();
             let wire = encode_response(id, &data).unwrap();
             let frames = decode_all(&wire);
@@ -306,17 +323,87 @@ fn garbage_between_frames_is_skipped() {
 
 #[test]
 fn a_false_start_with_a_known_id_does_not_swallow_the_real_frames() {
-    // `44 FF` looks like a 257-byte map frame. The decoder waits for it, the CRC fails, and
-    // it rescans from the next byte, so the two real frames inside come out.
-    let mut stream = vec![0x44, 0xFF];
+    // `44 FE` looks like a 256-byte map frame. The cap for `44` rules it out at once (and `FE`
+    // is not an id), so the two real frames behind it come out without waiting for any filler.
+    // (With `44 FF` the second byte is itself a known id, and its candidate holds the frames
+    // for as long as the cap for `FF` allows; see the test below.)
+    let mut stream = vec![0x44, 0xFE];
     stream.extend(hex(V1));
     stream.extend(hex(V2));
-    stream.extend([0x00; 260]);
     let frames = decode_all(&stream);
     assert_eq!(
         frames.iter().map(|f| f.cmd).collect::<Vec<_>>(),
         [0x45, 0x45]
     );
+}
+
+#[test]
+fn a_stray_id_byte_with_a_huge_len_holds_real_frames_for_at_most_one_frames_worth() {
+    // Every id: a stray id byte and LEN = 0xFE, then a real status frame (V5-sized frames and
+    // the others are all shorter than the cap) and nothing else. Without the per-id cap the
+    // decoder waits for 257 bytes and the real frame behind the stray byte is late.
+    for &id in &KNOWN_IDS {
+        let mut d = Decoder::new();
+        let mut stream = vec![id, 0xFE];
+        stream.extend(hex(V5));
+        let got = d.push(&stream);
+        assert_eq!(
+            got.iter().map(|f| f.cmd).collect::<Vec<_>>(),
+            [0x12],
+            "stray {id:#04x}"
+        );
+        assert_eq!(d.pending(), 0, "stray {id:#04x}");
+    }
+}
+
+#[test]
+fn a_stray_ff_is_a_candidate_too_but_only_for_as_long_as_its_own_len_says() {
+    // `44 FF`: the `44` is ruled out by its cap, but the `FF` is itself a known id and the
+    // next byte (the first real frame's `45`, 69) is a plausible LEN for it, so it holds the
+    // stream for 1 + 69 + 2 = 72 bytes, not 257. By byte 72 the CRC has ruled it out and
+    // both real frames are out.
+    let mut stream = vec![0x44, 0xFF];
+    stream.extend(hex(V1));
+    stream.extend(hex(V2));
+    let real = stream.len();
+    stream.resize(72, 0x00);
+    assert!(real < 72);
+    let mut d = Decoder::new();
+    assert!(
+        d.push(&stream[..71]).is_empty(),
+        "still inside the candidate"
+    );
+    let frames = d.push(&stream[71..]);
+    assert_eq!(
+        frames.iter().map(|f| f.cmd).collect::<Vec<_>>(),
+        [0x45, 0x45]
+    );
+}
+
+#[test]
+fn a_stray_byte_with_a_plausible_len_holds_at_most_the_cap() {
+    // A stray status byte with the largest LEN its cap allows holds at most max_len + 2 bytes
+    // of the stream; the real frame sits inside that and is recovered once the CRC rules the
+    // false candidate out.
+    let cap = max_len(0x11).unwrap();
+    let mut stream = vec![0x11, cap];
+    stream.extend(hex(V5));
+    stream.extend(hex(V1));
+    stream.extend([0x00; 32]);
+    let frames = decode_all(&stream);
+    assert_eq!(
+        frames.iter().map(|f| f.cmd).collect::<Vec<_>>(),
+        [0x12, 0x45]
+    );
+}
+
+#[test]
+fn every_cap_is_above_the_specs_minimum_and_below_a_whole_buffer() {
+    for &id in &KNOWN_IDS {
+        let (lo, hi) = (min_len(id).unwrap(), max_len(id).unwrap());
+        assert!(hi > lo && hi < 255, "{id:#04x}: {lo}..{hi}");
+    }
+    assert_eq!(max_len(0x00), None);
 }
 
 #[test]
@@ -444,16 +531,6 @@ fn small_writes_match_the_spec_forms() {
         [0xA5, 0x55, 0x21, 6, 4, 4, 6, 1, 0x07, 0x0D, 0x0A]
     );
     assert_eq!(Command::SetRxVoltageOffset(-3).encode().unwrap()[3], 0xFD);
-    assert_eq!(
-        Command::LuaParamWrite {
-            mode: LUA_MODE_TX,
-            param: 9,
-            value: 1
-        }
-        .encode()
-        .unwrap(),
-        [0xA5, 0x33, 0x11, 9, 1, 0x0D, 0x0A]
-    );
     assert_eq!(
         Command::ReadCentreAdc.encode().unwrap(),
         [0xA5, 0x55, 0x22, 0x04, 0x0D, 0x0A]

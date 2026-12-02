@@ -20,5 +20,5 @@ flow
 ## Honest limits
 
 - The protocol was worked out from the vendor's public web page, not from captures or firmware, and has not been tried on a real radio. The first run on hardware is the test. The **API** page lists what is not established.
-- Nothing is written at start. Reads and a once-a-second status poll are the only traffic until a command arrives.
+- Nothing is written at start. Reads and a once-a-second status poll are the only traffic until a command arrives (with `--channels`, a 50 Hz channel read too, also a read). Writes are refused until the radio has identified itself as a T8L.
 - Firmware flashing is not implemented.

@@ -11,6 +11,9 @@ pub const TOPIC_EVENT: &str = "radio.t8l.event";
 pub const SCHEMA_EVENT: &str = "t8l.event.v1";
 pub const TOPIC_CMD: &str = "radio.t8l.cmd";
 pub const SCHEMA_CMD: &str = "t8l.cmd.v1";
+/// The channel stream: `gamepad.frame.v1` frames built from the radio's raw channels.
+pub const TOPIC_GAMEPAD: &str = "input.gamepad.frame";
+pub const SCHEMA_GAMEPAD: &str = "gamepad.frame.v1";
 
 /// Longest command line accepted on stdin.
 pub const MAX_LINE: usize = 16 * 1024;
@@ -21,6 +24,8 @@ const MAX_ID_LEN: usize = 128;
 pub enum Topic {
     State,
     Event,
+    /// `input.gamepad.frame`, published only with `--channels`.
+    Gamepad,
 }
 
 impl Topic {
@@ -28,6 +33,7 @@ impl Topic {
         match self {
             Self::State => TOPIC_STATE,
             Self::Event => TOPIC_EVENT,
+            Self::Gamepad => TOPIC_GAMEPAD,
         }
     }
 
@@ -35,6 +41,7 @@ impl Topic {
         match self {
             Self::State => SCHEMA_STATE,
             Self::Event => SCHEMA_EVENT,
+            Self::Gamepad => SCHEMA_GAMEPAD,
         }
     }
 }
@@ -79,7 +86,7 @@ pub struct SettingsWrite {
 
 impl SettingsWrite {
     /// One frame per field, in a fixed order. Refuses out-of-range values.
-    pub fn commands(&self) -> Result<Vec<Command>, EncodeError> {
+    pub(crate) fn commands(&self) -> Result<Vec<Command>, EncodeError> {
         let mut v = Vec::new();
         if let Some(x) = self.volume {
             v.push(Command::SetVolume(x));
@@ -195,11 +202,11 @@ impl SettingsWrite {
 pub enum Cmd {
     ReadSettings,
     WriteSettings(SettingsWrite),
-    /// `param_num` is the ELRS Lua parameter number of the Bind command. The cog does not
-    /// decode the parameter list, so the caller supplies it.
-    Bind {
-        param_num: u8,
-    },
+    /// Bind the radio to a receiver. It takes no argument: the ELRS parameter it would write
+    /// is never chosen by the caller, only read from the radio's own parameter list by name
+    /// (spec "Bind"). The spec does not describe that list's format, so the session refuses it
+    /// for now; see [`Session`](crate::session::Session).
+    Bind,
     TrimReset,
     Calibrate(CalStep),
     Version,
@@ -210,7 +217,7 @@ impl Cmd {
         match self {
             Self::ReadSettings => "read_settings",
             Self::WriteSettings(_) => "write_settings",
-            Self::Bind { .. } => "bind",
+            Self::Bind => "bind",
             Self::TrimReset => "trim_reset",
             Self::Calibrate(_) => "calibrate",
             Self::Version => "version",
@@ -305,21 +312,7 @@ pub fn parse_command_value(v: &Value) -> Result<(Value, Cmd), Refusal> {
                 ))
             }
         }),
-        "bind" => {
-            let n = body
-                .get("param_num")
-                .and_then(Value::as_u64)
-                .and_then(|n| u8::try_from(n).ok());
-            Cmd::Bind {
-                param_num: n.ok_or_else(|| {
-                    refuse(
-                        Some(&id),
-                        "invalid_argument",
-                        "bind needs param_num, 0..=255: the ELRS parameter number of Bind (the cog does not decode the parameter list)",
-                    )
-                })?,
-            }
-        }
+        "bind" => Cmd::Bind,
         other => {
             return Err(refuse(
                 Some(&id),
@@ -331,8 +324,7 @@ pub fn parse_command_value(v: &Value) -> Result<(Value, Cmd), Refusal> {
     for key in body.keys() {
         let ok = matches!(key.as_str(), "id" | "cmd")
             || (key == "settings" && name == "write_settings")
-            || (key == "step" && name == "calibrate")
-            || (key == "param_num" && name == "bind");
+            || (key == "step" && name == "calibrate");
         if !ok {
             return Err(refuse(
                 Some(&id),
@@ -503,10 +495,7 @@ mod tests {
             ok(r#"{"id":1,"cmd":"calibrate","step":"done"}"#).1,
             Cmd::Calibrate(CalStep::Done)
         );
-        assert_eq!(
-            ok(r#"{"id":1,"cmd":"bind","param_num":9}"#).1,
-            Cmd::Bind { param_num: 9 }
-        );
+        assert_eq!(ok(r#"{"id":1,"cmd":"bind"}"#).1, Cmd::Bind);
     }
 
     #[test]
@@ -523,8 +512,16 @@ mod tests {
         assert_eq!(r.reason, "wrong_topic");
         let r = refused(r#"{"id":"q","cmd":"calibrate","step":"nope"}"#);
         assert_eq!(r.reason, "invalid_argument");
-        let r = refused(r#"{"id":"q","cmd":"bind"}"#);
-        assert!(r.detail.contains("param_num"));
+        // The caller can no longer name the ELRS parameter bind writes.
+        for n in [0, 4, 5, 9, 255] {
+            let line = format!(r#"{{"id":"q","cmd":"bind","param_num":{n}}}"#);
+            let r = refused(&line);
+            assert_eq!(
+                (r.reason, r.id, r.detail.contains("param_num")),
+                ("invalid_argument", Some(json!("q")), true),
+                "{line}"
+            );
+        }
         let r = refused(r#"{"id":"q","cmd":"version","extra":1}"#);
         assert_eq!(
             (r.reason, r.detail.contains("extra")),

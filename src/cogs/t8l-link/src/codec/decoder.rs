@@ -4,9 +4,13 @@
 //! The decoder follows the vendor page: append every byte to one buffer, look for a known
 //! response id, read `LEN`, wait for `LEN + 2` bytes, check the CRC, and on a mismatch skip one
 //! byte and keep scanning. Skipping one byte (not the whole candidate) means a false candidate
-//! cannot swallow a real frame that starts inside it. A stray id byte followed by a large `LEN`
-//! can hold the decoder for up to 257 bytes of input; the real frames inside are recovered when
-//! the CRC check fails.
+//! cannot swallow a real frame that starts inside it.
+//!
+//! `LEN` is capped per response id ([`max_len`]): a candidate whose `LEN` is larger than any
+//! frame of that id can be is a stray byte and is skipped at once. A stray id byte therefore
+//! holds the decoder for at most one frame of that id (at most 84 bytes for every id but `FF`,
+//! 191 for `FF`), not the 257 bytes a bare `LEN` allows; at the 1 Hz status rate that is the
+//! difference between a frame delayed by a second and one delayed by minutes.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +24,7 @@ pub const KNOWN_IDS: [u8; 15] = [
 
 /// Smallest `LEN` the spec's response table gives for an id. It describes the typed layouts;
 /// the decoder does not use it as a floor, because V2 (`45 01 00`, an empty payload) is a legal
-/// frame shorter than the table's minimum for `0x45`.
+/// frame shorter than the table's minimum for `0x45`. It is the base of the cap, [`max_len`].
 pub fn min_len(cmd: u8) -> Option<u8> {
     Some(match cmd {
         0xFF => 173,
@@ -38,6 +42,18 @@ pub fn min_len(cmd: u8) -> Option<u8> {
         0x23 => 3,
         _ => return None,
     })
+}
+
+/// Room above the spec's minimum `LEN` that [`max_len`] allows. The spec gives minimums and the
+/// layouts' own offsets, not the true lengths (`FF` is at least 175 bytes "and the true length is
+/// not stated"), so a frame can be longer than the table. This much is accepted before a `LEN`
+/// is called implausible; a radio whose frames run longer than that is not decoded.
+pub const LEN_SLACK: u8 = 16;
+
+/// Largest `LEN` the decoder accepts for a response id: the spec's minimum plus [`LEN_SLACK`].
+/// `None` for an id that is not a response id.
+pub fn max_len(cmd: u8) -> Option<u8> {
+    min_len(cmd).map(|m| m + LEN_SLACK)
 }
 
 /// A device frame whose CRC checked out.
@@ -122,8 +138,9 @@ impl Decoder {
             let Some(&len) = self.buf.get(pos + 1) else {
                 break; // the length byte has not arrived
             };
-            if len == 0 {
-                // The page rejects LEN = 0 (a frame always carries at least its CRC).
+            if len == 0 || max_len(cmd).is_some_and(|cap| len > cap) {
+                // The page rejects LEN = 0 (a frame always carries at least its CRC). A LEN
+                // above the cap for this id is a stray id byte, not the start of a frame.
                 self.stats.skipped_bytes += 1;
                 pos += 1;
                 continue;

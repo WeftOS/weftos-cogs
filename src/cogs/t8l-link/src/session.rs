@@ -4,8 +4,12 @@
 //! with a simulated clock.
 //!
 //! Nothing is sent on construction. [`Session::start`] queues the read-only startup (device
-//! info, channel map, trim/centre). After that the only traffic is the 1 s status poll (a read)
-//! and the explicit commands the host passes to [`Session::command`].
+//! info, channel map, trim/centre). After that the only traffic is the 1 s status poll (a read),
+//! the optional raw-channel poll ([`Session::enable_channels`], also a read) and the explicit
+//! commands the host passes to [`Session::command`].
+//!
+//! Every write is refused until the radio has identified itself as a T8L (the startup read, or
+//! a later `version` or `read_settings`, has put its device info in the snapshot).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -13,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::calib::Tracker;
 use crate::codec::{ChannelMap, Command, Decoder, DeviceInfo, Response, Status, TrimCentre};
+use crate::gamepad::{self, Health};
 use crate::wire::{event_body, Cmd, Topic};
 
 mod script;
@@ -33,7 +38,30 @@ struct Snapshot {
     parse_errors: u64,
 }
 
+impl Snapshot {
+    /// Forget the field a response id fills.
+    fn clear(&mut self, cmd: u8) {
+        match cmd {
+            0xFF => self.info = None,
+            0x44 => self.map = None,
+            0x12 => self.trim = None,
+            0x11 => self.status = None,
+            _ => {}
+        }
+    }
+}
+
 type Failure = (&'static str, String);
+
+fn ms_to_ns(ms: u64) -> u64 {
+    ms.saturating_mul(1_000_000)
+}
+
+/// A device name that identifies a T8L. The vendor page's own decode of V14 gives
+/// `RadioMaster T8L`; other RadioMaster devices share the page and the protocol.
+fn is_t8l(device_name: &str) -> bool {
+    device_name.to_ascii_uppercase().contains("T8L")
+}
 
 const QUEUE_LIMIT: usize = 16;
 
@@ -50,6 +78,13 @@ pub struct Session {
     queue: VecDeque<(Value, Cmd)>,
     hold_until: u64,
     next_poll: u64,
+    /// `Some(period)` when the raw-channel stream is on.
+    channel_period: Option<u64>,
+    next_channels: u64,
+    /// When a gamepad frame (live or no-reading) was last published; the stale check counts
+    /// from it, and from the first tick when there has been none.
+    last_gamepad: Option<u64>,
+    gamepad_seq: u64,
     last_state: Option<u64>,
     dirty: bool,
     started: bool,
@@ -71,6 +106,10 @@ impl Session {
             queue: VecDeque::new(),
             hold_until: 0,
             next_poll: 0,
+            channel_period: None,
+            next_channels: 0,
+            last_gamepad: None,
+            gamepad_seq: 0,
             last_state: None,
             dirty: true,
             started: false,
@@ -87,6 +126,13 @@ impl Session {
         self.next_poll = now + self.timing.status_period;
         self.queue.push_front((Value::Null, Cmd::ReadSettings));
         self.run(now);
+    }
+
+    /// Turn on the raw-channel stream: while idle the session reads the channels (`02`, a read)
+    /// every `period_ms` and publishes each reply as a `gamepad.frame.v1` frame. The poll never
+    /// writes and yields to commands and to the calibration sweep.
+    pub fn enable_channels(&mut self, period_ms: u64) {
+        self.channel_period = Some(period_ms.max(1));
     }
 
     /// `Some(true)` once the startup read finished well, `Some(false)` if it failed.
@@ -107,8 +153,12 @@ impl Session {
         for frame in self.decoder.push(bytes) {
             *self.snap.seen.entry(frame.cmd).or_default() += 1;
             match Response::parse(&frame) {
-                Ok(r) => self.apply(r),
+                Ok(r) => self.apply(now, r),
                 Err(_) => {
+                    // A reply that did not parse leaves nothing to trust for that field: the
+                    // old value would let a write of an unchanged value verify against
+                    // stale data.
+                    self.snap.clear(frame.cmd);
                     self.snap.parse_errors += 1;
                     self.dirty = true;
                 }
@@ -201,7 +251,7 @@ impl Session {
         self.snap.seen.get(&id).copied().unwrap_or(0)
     }
 
-    fn apply(&mut self, r: Response) {
+    fn apply(&mut self, now: u64, r: Response) {
         match r {
             Response::DeviceInfo(i) => {
                 self.snap.info = Some(i);
@@ -228,6 +278,18 @@ impl Session {
             Response::AdcLive(a) => {
                 self.dirty |= self.tracker.observe(&a.adc);
             }
+            Response::Channels {
+                output: false,
+                channels,
+            } if self.channel_period.is_some() => {
+                let frame = gamepad::live_frame(
+                    self.gamepad_seq,
+                    ms_to_ns(now),
+                    self.origin.simulated,
+                    &channels.values,
+                );
+                self.publish_gamepad(now, frame);
+            }
             _ => {}
         }
     }
@@ -235,6 +297,54 @@ impl Session {
     fn event(&mut self, id: &Value, cmd: &str, result: Result<Value, Failure>) {
         let body = event_body(id, cmd, result, self.origin.simulated);
         self.out.push(Out::Publish(Topic::Event, body));
+    }
+
+    fn publish_gamepad(&mut self, now: u64, frame: Value) {
+        self.gamepad_seq += 1;
+        self.last_gamepad = Some(now);
+        self.out.push(Out::Publish(Topic::Gamepad, frame));
+    }
+
+    /// Say so when the stream has gone quiet: a no-reading frame, repeated every
+    /// [`gamepad::STALE_MS`], so a consumer can tell "no radio" from "no cog".
+    fn gamepad_tick(&mut self, now: u64) {
+        if self.channel_period.is_none() {
+            return;
+        }
+        let last = *self.last_gamepad.get_or_insert(now);
+        if now < last + gamepad::STALE_MS {
+            return;
+        }
+        let (health, hint) = if !self.connected {
+            let why = self.error.as_deref().unwrap_or("not connected");
+            (Health::NoSource, format!("the serial link is down: {why}"))
+        } else if self.tracker.sweeping {
+            (
+                Health::NoDevice,
+                "channels are paused while a calibration sweep reads the ADC".to_string(),
+            )
+        } else if self.job.is_some() || !self.queue.is_empty() {
+            (
+                Health::NoDevice,
+                "channels are paused while a command runs".to_string(),
+            )
+        } else {
+            (
+                Health::NoDevice,
+                format!(
+                    "no raw-channel reply from the radio for {} ms",
+                    now.saturating_sub(last)
+                ),
+            )
+        };
+        let frame = gamepad::null_frame(
+            self.gamepad_seq,
+            ms_to_ns(now),
+            self.origin.simulated,
+            health,
+            &hint,
+        );
+        self.publish_gamepad(now, frame);
     }
 
     fn publish_state(&mut self, now: u64) {
@@ -256,6 +366,7 @@ impl Session {
     fn run(&mut self, now: u64) {
         while self.step(now) {}
         self.poll(now);
+        self.gamepad_tick(now);
         let due = match self.last_state {
             None => true,
             Some(t) => {
@@ -268,24 +379,37 @@ impl Session {
         }
     }
 
-    /// Idle polling: the status read every second, or the ADC read at 50 Hz while sweeping.
+    /// Idle polling: the status read every second (the ADC read at 50 Hz instead while
+    /// sweeping), and with the channel stream on, the raw-channel read at its own rate. All
+    /// are reads. A due status read goes first; the channel read waits one slot.
     fn poll(&mut self, now: u64) {
         if !self.started
             || !self.connected
             || self.job.is_some()
             || !self.queue.is_empty()
-            || now < self.next_poll
             || now < self.hold_until
         {
             return;
         }
-        let (cmd, period) = if self.tracker.sweeping {
-            (Command::ReadAdc, self.timing.sweep_period)
-        } else {
-            (Command::ReadStatus, self.timing.status_period)
+        if now >= self.next_poll {
+            let (cmd, period) = if self.tracker.sweeping {
+                (Command::ReadAdc, self.timing.sweep_period)
+            } else {
+                (Command::ReadStatus, self.timing.status_period)
+            };
+            if self.send(now, &cmd).is_ok() {
+                self.next_poll = now + period;
+            }
+            return;
+        }
+        let Some(period) = self.channel_period else {
+            return;
         };
-        if self.send(now, &cmd).is_ok() {
-            self.next_poll = now + period;
+        if !self.tracker.sweeping
+            && now >= self.next_channels
+            && self.send(now, &Command::ReadChannels).is_ok()
+        {
+            self.next_channels = now + period;
         }
     }
 

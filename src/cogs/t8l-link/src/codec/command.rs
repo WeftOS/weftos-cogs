@@ -1,8 +1,15 @@
 //! Host-to-device frames. Only commands the protocol spec establishes are typed; anything
-//! else goes through [`Command::Raw`], which the cog's JSON interface never exposes.
+//! else goes through [`Command::Raw`].
 //!
-//! Three shapes (spec "Frame layout"): `A5 55 CMD ARGS 0D 0A` (A), the CRC-carrying
-//! `A5 55 0C LEN PAYLOAD CRC 0D 0A` (B), and the `A5 33 ...` Lua-parameter frame used by bind.
+//! [`Command`] is crate-private on purpose. Its write variants encode whatever they are given
+//! once the argument ranges hold, so the only way to reach them is the session, which refuses
+//! writes before the radio has identified itself and builds each one from a validated JSON
+//! command. A caller outside the crate cannot make a write frame.
+//!
+//! Two shapes (spec "Frame layout"): `A5 55 CMD ARGS 0D 0A` (A) and the CRC-carrying
+//! `A5 55 0C LEN PAYLOAD CRC 0D 0A` (B). The `A5 33` Lua-parameter frame that bind needs is not
+//! encoded: the cog cannot yet find the Bind parameter by name (see the ADR), so it must never
+//! write one.
 
 use std::fmt;
 
@@ -97,7 +104,11 @@ pub struct RateExpo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Command {
+#[allow(
+    dead_code,
+    reason = "typed from the spec; the session (and the tests) reach only some of them, and which differs by build"
+)]
+pub(crate) enum Command {
     // Reads. The response id each one waits for is in [`Command::expects`].
     ReadStatus,
     ReadChannels,
@@ -127,12 +138,6 @@ pub enum Command {
     SetRxVoltageWarningDelay(u8),
     SetRxVoltageOffset(i8),
     SetDynamicPowerKey(u8),
-    /// `A5 33 mode param value 0D 0A`: an ELRS Lua parameter write. Bind is value 1, then 6.
-    LuaParamWrite {
-        mode: u8,
-        param: u8,
-        value: u8,
-    },
     /// `A5 55 cmd args 0D 0A` for a command the spec does not establish. Not reachable from
     /// the cog's JSON interface.
     Raw {
@@ -141,8 +146,6 @@ pub enum Command {
     },
 }
 
-/// ELRS Lua mode byte for the transmitter side (bind uses it).
-pub const LUA_MODE_TX: u8 = 0x11;
 pub const MAX_RAW_ARGS: usize = 64;
 
 fn frame_a(cmd: u8, args: &[u8]) -> Vec<u8> {
@@ -244,9 +247,6 @@ impl Command {
             Self::SetDynamicPowerKey(v) => {
                 range("dynamic_power_key", i64::from(*v), 0, 6)?;
                 frame_a(0x3B, &[*v])
-            }
-            Self::LuaParamWrite { mode, param, value } => {
-                vec![0xA5, 0x33, *mode, *param, *value, TRAILER[0], TRAILER[1]]
             }
             Self::Raw { cmd, args } => {
                 if *cmd == 0x0C {

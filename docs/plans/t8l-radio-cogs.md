@@ -59,10 +59,19 @@ Topic names and schemas follow the existing cog convention (`[[inputs]]` and `[[
 |---|---|---|---|---|
 | `radio.t8l.state` | `t8l.state.v1` | `t8l-link` | scope | reading: connection, firmware/version, settings snapshot |
 | `radio.t8l.event` | `t8l.event.v1` | `t8l-link` | scope | event: command result (`ok` or an error), bind/calibration progress |
-| `radio.t8l.cmd` | `t8l.cmd.v1` | scope | `t8l-link` | command: `read_settings`, `write_settings{...}`, `bind`, `trim_reset`, `calibrate{step}`, `version`; each has a client `id` that is echoed in the event |
-| `input.gamepad.frame` | `gamepad.frame.v1` | `gamepad-in` | `gamepad-map`, scope | reading: `device{id,name,uuid}`, `axes[]` in -1.0..1.0, `buttons[]` as bool, `hats[]`, `t_ns` |
+| `radio.t8l.cmd` | `t8l.cmd.v1` | scope (the one source named by `t8l-link --cmd-source`) | `t8l-link` | command: `read_settings`, `write_settings{...}`, `bind` (refused for now: no argument, writes nothing), `trim_reset`, `calibrate{step}`, `version`; each has a client `id` that is echoed in the event. Writes are refused (`not_identified`) until the radio has identified itself as a T8L |
+| `input.gamepad.frame` | `gamepad.frame.v1` | `gamepad-in`, or `t8l-link --channels` | `gamepad-map`, scope | reading: `device{id,name,uuid}`, `axes[]` in -1.0..1.0, `buttons[]` as bool, `hats[]`, `t_ns` |
 | `input.gamepad.profile` | `gamepad.profile.v1` | scope | `gamepad-map` | command: select or replace the active profile |
 | `input.gamepad.mapped` | `gamepad.mapped.v1` | `gamepad-map` | `virtual-pad-out`, scope | reading: XInput-shaped `lx,ly,rx,ry,lt,rt` plus a `buttons` bitmask, the active `profile`, `t_ns` |
+
+**Channel stream from `t8l-link` (`--channels`, off by default).** Windows Gaming Input delivers only to focused windows, so `t8l-link` can publish the radio's live channels itself: it polls command `02` (read raw channels, a read) at `--channels-hz` (default 50, as the vendor page does every 20 ms) and publishes each reply as `input.gamepad.frame` in `gamepad-in`'s shape:
+- `device` is `{id:"t8l", name:"RadioMaster T8L", uuid:"t8l"}`.
+- `axes` always has 10 entries (channels 0 to 9) with `axis_codes` `[0..9]`, so positions are stable. Each is `(raw - 1500) / 512` clamped to -1..1, from the page's 988 / 1500 / 2012 min, mid and max. A missing or implausible channel is `null`.
+- `buttons`, `button_codes` and `hats` are empty.
+- `provenance` is `live` or `simulated`. `health` is `ok`, or `no_device` / `no_source` with null values and a `hint` when no reading arrived for 500 ms, repeated every 500 ms.
+- Frames pause while a command or the calibration sweep runs. The poll never writes. Details in ADR-193, decision 11.
+
+**Command source.** The cogbus `radio.t8l.cmd/<source>` is read for exactly one source, set with `t8l-link --cmd-source <id>`; there is no wildcard, and without the option the cog takes no commands from the bus (stdin still works). The scope must publish its commands under that id.
 
 **Transport.** The cogbus (ADR-122) is a Unix socket with `SCM_RIGHTS` and shared memory, so it does not exist on Windows. Every cog in this set must therefore support two transports:
 - The cogbus where it is present (macOS, Linux).

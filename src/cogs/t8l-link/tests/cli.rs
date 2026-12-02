@@ -98,7 +98,15 @@ fn unknown_argument_is_refused_with_no_output() {
 
 #[test]
 fn device_outside_dev_and_shell_text_are_refused() {
-    for bad in ["/etc/hosts", "/dev/../etc/hosts", "/dev/x; reboot", "COM3"] {
+    for bad in [
+        "/etc/hosts",
+        "/dev/../etc/hosts",
+        "/dev/x; reboot",
+        "COM3",
+        "/dev/null",
+        "/dev/sda",
+        "/dev/mem",
+    ] {
         let out = bin().args(["--once", "--device", bad]).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{bad}");
         assert!(out.stdout.is_empty(), "{bad}");
@@ -112,15 +120,16 @@ fn no_device_and_no_simulate_is_refused() {
 }
 
 #[test]
-fn a_missing_device_reports_not_connected_and_exits_zero() {
+fn a_missing_device_reports_not_connected_and_exits_non_zero() {
     let t0 = Instant::now();
     let out = bin()
-        .args(["--once", "--device", "/dev/t8l-link-test-does-not-exist"])
+        .args(["--once", "--device", "/dev/ttyT8LTestDoesNotExist"])
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(t0.elapsed() < Duration::from_secs(15));
-    assert!(out.status.success());
+    // --once means "read the radio once"; a radio that never answered is a failure.
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
     let v = lines(&out.stdout);
     let states = of_topic(&v, "radio.t8l.state");
     assert_eq!(states.len(), 1, "{v:?}");
@@ -129,7 +138,7 @@ fn a_missing_device_reports_not_connected_and_exits_zero() {
     assert!(b["error"]
         .as_str()
         .unwrap()
-        .contains("t8l-link-test-does-not-exist"));
+        .contains("ttyT8LTestDoesNotExist"));
     assert!(b["device_info"].is_null());
     assert_eq!(b["simulated"], false);
 }
@@ -165,6 +174,10 @@ fn stdin_commands_run_and_echo_their_id() {
         r#"{"id":"c3","cmd":"calibrate","step":"done"}"#,
         "\n",
         r#"{"id":"c4","cmd":"factory_reset"}"#,
+        "\n",
+        r#"{"id":"c5","cmd":"bind"}"#,
+        "\n",
+        r#"{"id":"c6","cmd":"bind","param_num":4}"#,
         "\n",
         "not json\n",
     );
@@ -206,6 +219,9 @@ fn stdin_commands_run_and_echo_their_id() {
         (Some("error"), Some("refused"))
     );
     assert_eq!(by_id("c4")["reason"], "unknown_command");
+    // Bind writes nothing and takes no parameter number from the caller.
+    assert_eq!(by_id("c5")["reason"], "refused");
+    assert_eq!(by_id("c6")["reason"], "invalid_argument");
     assert!(
         ev.iter()
             .any(|e| e["id"].is_null() && e["reason"] == "bad_command"),
@@ -231,4 +247,49 @@ fn closing_stdin_does_not_stop_the_cog() {
     child.kill().unwrap();
     let v = lines(&child.wait_with_output().unwrap().stdout);
     assert!(!of_topic(&v, "radio.t8l.state").is_empty());
+}
+
+#[test]
+fn channels_stream_gamepad_frames_on_stdout_and_are_off_by_default() {
+    let run = |args: &[&str]| {
+        let mut child = bin()
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(2000));
+        child.kill().unwrap();
+        lines(&child.wait_with_output().unwrap().stdout)
+    };
+    let v = run(&["--simulate", "--channels"]);
+    let frames = of_topic(&v, "input.gamepad.frame");
+    // 50 Hz asked for; the simulated loop sleeps 5 ms a pass, so well over 10 Hz.
+    assert!(frames.len() >= 40, "{} frames in 2 s", frames.len());
+    let f = frames.last().unwrap();
+    assert_eq!(f["schema"], "gamepad.frame.v1");
+    assert_eq!(f["body"]["schema"], "gamepad.frame.v1");
+    assert_eq!(f["body"]["provenance"], "simulated");
+    assert_eq!(f["body"]["device"]["id"], "t8l");
+    assert_eq!(f["body"]["axes"].as_array().unwrap().len(), 10);
+    assert_eq!(f["body"]["axis_codes"].as_array().unwrap().len(), 10);
+
+    let v = run(&["--simulate"]);
+    assert!(of_topic(&v, "input.gamepad.frame").is_empty());
+}
+
+#[test]
+fn channel_and_command_source_options_are_checked() {
+    for bad in [
+        &["--simulate", "--channels", "--once"][..],
+        &["--simulate", "--channels", "--channels-hz", "0"],
+        &["--simulate", "--channels", "--channels-hz", "500"],
+        &["--simulate", "--channels-hz", "10"],
+        &["--simulate", "--cmd-source", "scope0"],
+    ] {
+        let out = bin().args(bad).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(out.stdout.is_empty(), "{bad:?}");
+    }
 }

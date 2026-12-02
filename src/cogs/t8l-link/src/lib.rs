@@ -2,6 +2,7 @@
 //!
 //! - [`codec`]: the wire codec (pure).
 //! - [`wire`]: the JSON-lines commands, events and state envelopes.
+//! - [`gamepad`]: the optional `gamepad.frame.v1` stream built from the radio's raw channels.
 //! - [`session`]: the sans-IO session (timers, request/response, write-and-verify).
 //! - [`transport`]: the byte-stream seam the host implements, and the loop that drives it.
 //! - [`sim`]: a fake radio built from the spec's vectors.
@@ -11,6 +12,7 @@
 
 pub mod calib;
 pub mod codec;
+pub mod gamepad;
 pub mod session;
 pub mod sim;
 pub mod transport;
