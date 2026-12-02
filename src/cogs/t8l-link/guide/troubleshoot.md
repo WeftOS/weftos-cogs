@@ -1,0 +1,15 @@
+# Troubleshooting
+
+> Match what you see to a cause.
+
+**`connected: false` and an error naming the port.** The port does not exist, belongs to another program, or you lack permission. On Linux add your user to the `dialout` group. Check the port name, close other serial tools, and unplug and replug the radio.
+
+**Connected, but the startup event says `timeout`.** The port opened but no device-info frame came back after three tries. Is the radio in USB serial mode rather than joystick-only mode? Is it the T8L (other RadioMaster devices use the same page)? On Windows try `--baud 460800`.
+
+**`device_info` is filled but `status` stays empty.** The cog checks every reply's CRC. The vendor page does not check the status reply's CRC and uses a second CRC routine for it, so a radio may use a different checksum there. `counters.crc_errors_by_cmd` under `0x11` rising while `status` is null is this case; please report it.
+
+**A write comes back `not_confirmed`.** The radio did not show the new value after three tries. The detail says which field and what the radio reported. The radio may apply writes only on some condition that is not known yet.
+
+**Counters show `skipped_bytes` rising.** Bytes that were not part of a frame. A few after plugging in are normal. A steady climb means the wrong baud rate or another program writing to the port.
+
+**Commands are refused with `missing_id`.** Every command needs an `id`.

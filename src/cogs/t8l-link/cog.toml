@@ -1,0 +1,70 @@
+[cog]
+id = "t8l-link"
+name = "T8L Radio Link"
+version = "0.1.0"
+category = "industrial"
+description = "Talks to a RadioMaster T8L over its USB VCP serial port and is the only process that opens it. At start it only reads: the device info (version, firmware, serial) and the channel map and trim/centre settings, then it polls the radio's status once a second. It publishes the radio's state as radio.t8l.state (t8l.state.v1) and each command's result as radio.t8l.event (t8l.event.v1). It writes to the radio only when it receives a radio.t8l.cmd (t8l.cmd.v1): write_settings, bind, trim_reset or calibrate; every command carries a client id that the event echoes. Each settings write is read back and reported as not_confirmed if the radio does not show it. The protocol was reverse-engineered from the vendor's public web page and has not been tested against hardware: the guide lists what is not established. Commands arrive as JSON lines on stdin (every platform) and, on unix, on the cogbus; output goes to stdout and the bus. Firmware flashing is not implemented."
+binary = "cog-t8l-link"
+hardware_requirement = ["v0-appliance"]
+# interfaces: src/serial.rs: uart (the T8L's USB VCP serial port, opened with serialport on --device)
+interfaces = ["uart"]
+
+[config]
+
+[config.device]
+type = "string"
+label = "Serial port"
+description = "The T8L's serial device: /dev/ttyACM0 on Linux, /dev/cu.usbmodemXXXX on macOS, COM3 on Windows. Set it to the port the radio shows up as; the cog does not search for it"
+default = "/dev/ttyACM0"
+cli_arg = "--device"
+
+[config.baud]
+type = "integer"
+label = "Baud rate"
+description = "460800 (the vendor page's rate). Only 460800 and 420000 are accepted. Left unset on Windows the cog tries 420000 first and falls back to 460800, as the page does"
+default = 460800
+min = 420000
+max = 460800
+unit = "baud"
+cli_arg = "--baud"
+advanced = true
+
+[config.name]
+type = "string"
+label = "Name"
+description = "Source id on the bus topics: radio.t8l.state/<name> and radio.t8l.event/<name>"
+default = "t8l0"
+cli_arg = "--name"
+advanced = true
+
+[config.simulate]
+type = "boolean"
+label = "Simulate"
+description = "Use a fake T8L built from the protocol spec's test frames, decoded by the same code, instead of a port (testing without the radio). Every output is marked simulated"
+default = false
+cli_arg = "--simulate"
+advanced = true
+
+[[inputs]]
+topic = "radio.t8l.cmd"
+schema = "t8l.cmd.v1"
+policy = "block"
+
+[[outputs]]
+topic = "radio.t8l.state"
+schema = "t8l.state.v1"
+class = "reading"
+rate = "on change, and every 5 s"
+
+[[outputs]]
+topic = "radio.t8l.event"
+schema = "t8l.event.v1"
+class = "event"
+rate = "one per command, plus one at start"
+
+[console]
+# Read-only: --simulate and a missing device never write; --once reads and exits. No command here
+# can send a write, a bind or a calibration (those need a command line on stdin).
+allowed_commands = ["--help", "--once --simulate", "--once --device /dev/ttyACM0"]
+max_runtime_secs = 15
+output_limit_bytes = 65536
