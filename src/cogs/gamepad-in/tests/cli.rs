@@ -53,13 +53,20 @@ fn simulate_once_prints_one_simulated_frame_in_the_contract_shape() {
         let x = a.as_f64().unwrap();
         assert!((-1.0..=1.0).contains(&x), "{x}");
     }
-    assert!(v["buttons"].as_array().unwrap().iter().all(|b| b.is_boolean()));
+    assert!(v["buttons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b.is_boolean()));
     for h in v["hats"].as_array().unwrap() {
         for c in h.as_array().unwrap() {
             assert!([-1, 0, 1].contains(&c.as_i64().unwrap()));
         }
     }
-    assert_eq!(v["axes"].as_array().unwrap().len(), v["axis_codes"].as_array().unwrap().len());
+    assert_eq!(
+        v["axes"].as_array().unwrap().len(),
+        v["axis_codes"].as_array().unwrap().len()
+    );
     assert!(v["t_ns"].as_u64().unwrap() > 1_000_000_000_000_000_000);
 }
 
@@ -88,7 +95,14 @@ fn device_filter_selects_by_name_and_a_miss_is_a_null_report() {
             .unwrap(),
     );
     assert_eq!(miss["health"], "no_device");
-    for k in ["device", "axes", "axis_codes", "buttons", "button_codes", "hats"] {
+    for k in [
+        "device",
+        "axes",
+        "axis_codes",
+        "buttons",
+        "button_codes",
+        "hats",
+    ] {
         assert!(miss[k].is_null(), "{k}");
     }
     assert!(miss["hint"].as_str().unwrap().contains("flight stick"));
@@ -127,5 +141,8 @@ fn continuous_simulate_streams_lines_and_stops_when_stdout_closes() {
     assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
     drop(r);
     let status = child.wait().unwrap();
-    assert!(status.success(), "a closed stdout is a clean stop: {status:?}");
+    assert!(
+        status.success(),
+        "a closed stdout is a clean stop: {status:?}"
+    );
 }

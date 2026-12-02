@@ -16,7 +16,8 @@ pub struct Config {
     pub help: bool,
 }
 
-const HELP: &str = "cog-gamepad-in: read a HID joystick or gamepad (gilrs) and publish gamepad.frame.v1
+const HELP: &str =
+    "cog-gamepad-in: read a HID joystick or gamepad (gilrs) and publish gamepad.frame.v1
 
 usage: cog-gamepad-in [--once] [--list] [--device NAME_OR_UUID] [--rate HZ]
                       [--source ID] [--bus SOCKET] [--simulate]
@@ -90,7 +91,9 @@ pub fn parse_args(args: &[String], env_bus: Option<String>) -> Result<Config, St
             "--bus" => {
                 let v = value()?;
                 if cfg!(not(all(unix, not(target_arch = "wasm32")))) {
-                    return Err("--bus is not available on this platform; frames go to stdout".into());
+                    return Err(
+                        "--bus is not available on this platform; frames go to stdout".into(),
+                    );
                 }
                 c.bus = Some(v).filter(|s| !s.is_empty());
             }
@@ -110,7 +113,15 @@ mod tests {
 
     #[test]
     fn help_text_names_every_option() {
-        for o in ["--once", "--list", "--device", "--rate", "--source", "--bus", "--simulate"] {
+        for o in [
+            "--once",
+            "--list",
+            "--device",
+            "--rate",
+            "--source",
+            "--bus",
+            "--simulate",
+        ] {
             assert!(help_text().contains(o), "{o}");
         }
     }
@@ -125,7 +136,17 @@ mod tests {
 
     #[test]
     fn flags_parse() {
-        let c = p(&["--once", "--simulate", "--device", "t8l", "--rate", "100", "--source", "pad.1"]).unwrap();
+        let c = p(&[
+            "--once",
+            "--simulate",
+            "--device",
+            "t8l",
+            "--rate",
+            "100",
+            "--source",
+            "pad.1",
+        ])
+        .unwrap();
         assert!(c.once && c.simulate);
         assert_eq!(c.device.as_deref(), Some("t8l"));
         assert_eq!(c.rate, 100);
@@ -134,7 +155,9 @@ mod tests {
 
     #[test]
     fn unknown_and_malformed_are_refused() {
-        assert!(p(&["--exec", "sh"]).unwrap_err().contains("unknown argument"));
+        assert!(p(&["--exec", "sh"])
+            .unwrap_err()
+            .contains("unknown argument"));
         assert!(p(&["--rate", "0"]).is_err());
         assert!(p(&["--rate", "251"]).is_err());
         assert!(p(&["--rate", "fast"]).is_err());
@@ -147,7 +170,13 @@ mod tests {
     #[test]
     fn env_bus_is_used_and_empty_means_none() {
         let a: Vec<String> = vec![];
-        assert_eq!(parse_args(&a, Some("/run/bus".into())).unwrap().bus.as_deref(), Some("/run/bus"));
+        assert_eq!(
+            parse_args(&a, Some("/run/bus".into()))
+                .unwrap()
+                .bus
+                .as_deref(),
+            Some("/run/bus")
+        );
         assert_eq!(parse_args(&a, Some(String::new())).unwrap().bus, None);
     }
 

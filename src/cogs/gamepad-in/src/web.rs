@@ -53,11 +53,15 @@ impl PadSource for WebPads {
     }
 
     fn read(&self, id: u64) -> Option<RawState> {
-        let g = Self::pads().ok()?.into_iter().find(|g| u64::from(g.index()) == id)?;
+        let g = Self::pads()
+            .ok()?
+            .into_iter()
+            .find(|g| u64::from(g.index()) == id)?;
         let mut raw = RawState::default();
         for (i, v) in g.axes().iter().enumerate() {
             // A value that is not a number stays NaN and is reported as null downstream.
-            raw.axes.push((i as u32, v.as_f64().map_or(f32::NAN, |x| x as f32)));
+            raw.axes
+                .push((i as u32, v.as_f64().map_or(f32::NAN, |x| x as f32)));
         }
         for (i, b) in g.buttons().iter().enumerate() {
             let pressed = b
@@ -88,7 +92,9 @@ impl GamepadIn {
         let src: Box<dyn PadSource> = if web_sys::window().is_some() {
             Box::new(WebPads)
         } else {
-            Box::new(Unavailable("no window: the Gamepad API needs a browser page".into()))
+            Box::new(Unavailable(
+                "no window: the Gamepad API needs a browser page".into(),
+            ))
         };
         GamepadIn { src, seq: 0 }
     }

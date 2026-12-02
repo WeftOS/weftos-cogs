@@ -21,7 +21,10 @@ pub fn list_report(src: &dyn PadSource, t_ns: u64) -> Value {
             Some(format!("the input layer could not be opened: {why}")),
         )
     } else if devices.is_empty() {
-        ("no_device", Some("no joystick or gamepad connected".to_string()))
+        (
+            "no_device",
+            Some("no joystick or gamepad connected".to_string()),
+        )
     } else {
         ("ok", None)
     };
@@ -48,7 +51,11 @@ mod tests {
 
     fn pad() -> (Device, RawState) {
         (
-            Device { id: 1, name: "Pad".into(), uuid: "ab".into() },
+            Device {
+                id: 1,
+                name: "Pad".into(),
+                uuid: "ab".into(),
+            },
             RawState::default(),
         )
     }

@@ -251,8 +251,8 @@ mod tests {
             buttons: vec![(0, true)],
             hats: vec![(0.0, 1.0)],
         };
-        let v = serde_json::to_value(build_frame(&dev(), &raw, 1, 2, Provenance::Simulated))
-            .unwrap();
+        let v =
+            serde_json::to_value(build_frame(&dev(), &raw, 1, 2, Provenance::Simulated)).unwrap();
         assert_eq!(v["schema"], "gamepad.frame.v1");
         assert_eq!(v["provenance"], "simulated");
         assert_eq!(v["health"], "ok");
@@ -268,11 +268,24 @@ mod tests {
 
     #[test]
     fn null_frame_has_no_values_and_says_why() {
-        let f = null_frame(Health::NoDevice, "plug one in".into(), 4, 5, Provenance::Live);
+        let f = null_frame(
+            Health::NoDevice,
+            "plug one in".into(),
+            4,
+            5,
+            Provenance::Live,
+        );
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(v["health"], "no_device");
         assert_eq!(v["provenance"], "live");
-        for k in ["device", "axes", "axis_codes", "buttons", "button_codes", "hats"] {
+        for k in [
+            "device",
+            "axes",
+            "axis_codes",
+            "buttons",
+            "button_codes",
+            "hats",
+        ] {
             assert!(v[k].is_null(), "{k} must be null");
         }
         assert_eq!(v["hint"], "plug one in");
@@ -324,13 +337,19 @@ mod tests {
         let mut t = Throttle::new(1_000);
         let f = |seq, t_ns, raw: &RawState| build_frame(&dev(), raw, seq, t_ns, Provenance::Live);
         assert!(t.should_emit(&f(1, 0, &raw)), "first frame is always due");
-        assert!(!t.should_emit(&f(2, 500, &raw)), "unchanged and not yet due");
+        assert!(
+            !t.should_emit(&f(2, 500, &raw)),
+            "unchanged and not yet due"
+        );
         assert!(t.should_emit(&f(3, 1_000, &raw)), "heartbeat is due");
         assert!(!t.should_emit(&f(4, 1_500, &raw)));
         let moved = RawState {
             axes: vec![(0, 0.5)],
             ..RawState::default()
         };
-        assert!(t.should_emit(&f(5, 1_600, &moved)), "a change is due at once");
+        assert!(
+            t.should_emit(&f(5, 1_600, &moved)),
+            "a change is due at once"
+        );
     }
 }

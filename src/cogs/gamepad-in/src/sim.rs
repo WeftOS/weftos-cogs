@@ -100,7 +100,9 @@ mod tests {
     fn simulation_is_deterministic() {
         let run = || {
             let mut s = Simulator::new();
-            (0..30).map(|i| poll_frame(&mut s, None, i, i)).collect::<Vec<_>>()
+            (0..30)
+                .map(|i| poll_frame(&mut s, None, i, i))
+                .collect::<Vec<_>>()
         };
         assert_eq!(run(), run());
     }

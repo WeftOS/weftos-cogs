@@ -90,7 +90,9 @@ pub fn poll_frame(src: &mut dyn PadSource, filter: Option<&str>, seq: u64, t_ns:
                     "no connected device matches --device {f:?}; connected: {}",
                     names(&all)
                 ),
-                Some(f) => format!("no device connected (--device {f:?}); plug a controller in and check --list"),
+                Some(f) => format!(
+                    "no device connected (--device {f:?}); plug a controller in and check --list"
+                ),
                 None => "no joystick or gamepad connected; plug one in and check --list".into(),
             };
             null_frame(Health::NoDevice, hint, seq, t_ns, prov)
@@ -205,7 +207,10 @@ mod tests {
     #[test]
     fn no_filter_takes_the_lowest_id() {
         let devs: Vec<Device> = two().into_iter().map(|(d, _)| d).collect();
-        assert_eq!(select(devs, None), Selection::Chosen(d(1, "Xbox Controller", "030000001111222200000000000000ff")));
+        assert_eq!(
+            select(devs, None),
+            Selection::Chosen(d(1, "Xbox Controller", "030000001111222200000000000000ff"))
+        );
     }
 
     #[test]
@@ -248,7 +253,9 @@ mod tests {
         let mut f = Fake::new(vec![]);
         let fr = poll_frame(&mut f, None, 1, 10);
         assert_eq!(fr.health, Health::NoDevice);
-        assert!(fr.device.is_none() && fr.axes.is_none() && fr.buttons.is_none() && fr.hats.is_none());
+        assert!(
+            fr.device.is_none() && fr.axes.is_none() && fr.buttons.is_none() && fr.hats.is_none()
+        );
         assert!(fr.hint.unwrap().contains("--list"));
     }
 
@@ -258,7 +265,10 @@ mod tests {
         let fr = poll_frame(&mut f, Some("flight stick"), 1, 10);
         assert_eq!(fr.health, Health::NoDevice);
         let hint = fr.hint.unwrap();
-        assert!(hint.contains("RadioMaster T8L") && hint.contains("Xbox Controller"), "{hint}");
+        assert!(
+            hint.contains("RadioMaster T8L") && hint.contains("Xbox Controller"),
+            "{hint}"
+        );
     }
 
     #[test]
@@ -294,9 +304,15 @@ mod tests {
     fn simulated_provenance_is_carried_into_every_report() {
         let mut f = Fake::new(two());
         f.prov = Provenance::Simulated;
-        assert_eq!(poll_frame(&mut f, None, 1, 1).provenance, Provenance::Simulated);
+        assert_eq!(
+            poll_frame(&mut f, None, 1, 1).provenance,
+            Provenance::Simulated
+        );
         let mut empty = Fake::new(vec![]);
         empty.prov = Provenance::Simulated;
-        assert_eq!(poll_frame(&mut empty, None, 1, 1).provenance, Provenance::Simulated);
+        assert_eq!(
+            poll_frame(&mut empty, None, 1, 1).provenance,
+            Provenance::Simulated
+        );
     }
 }

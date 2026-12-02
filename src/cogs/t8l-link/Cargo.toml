@@ -12,7 +12,10 @@ publish = false
 [lib]
 name = "cog_t8l_link"
 path = "src/lib.rs"
-crate-type = ["cdylib", "rlib"]
+# rlib only. A cdylib+rlib lib with the ADR-001 release profile (lto, one codegen unit)
+# fails to link in `cargo test --release --all-targets` (the lib is built twice under one
+# output name). The wasm module is built with `--crate-type cdylib` instead:
+#   cargo rustc --lib --crate-type cdylib --target wasm32-unknown-unknown --profile release-wasm
 
 [[bin]]
 name = "cog-t8l-link"

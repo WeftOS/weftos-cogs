@@ -16,7 +16,10 @@ mod tests {
 
     #[test]
     fn embedded_pages_match_the_guide_toml_page_list() {
-        let line = TOML.lines().find(|l| l.starts_with("pages = [")).expect("pages line");
+        let line = TOML
+            .lines()
+            .find(|l| l.starts_with("pages = ["))
+            .expect("pages line");
         let listed: Vec<&str> = line
             .trim_start_matches("pages = [")
             .trim_end_matches(']')
@@ -30,7 +33,10 @@ mod tests {
     #[test]
     fn every_page_has_a_title_and_summary() {
         for (id, md) in PAGES {
-            assert!(md.lines().next().is_some_and(|l| l.starts_with("# ")), "{id}: title");
+            assert!(
+                md.lines().next().is_some_and(|l| l.starts_with("# ")),
+                "{id}: title"
+            );
             assert!(md.lines().any(|l| l.starts_with("> ")), "{id}: summary");
         }
     }

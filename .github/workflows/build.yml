@@ -12,13 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: virtual-pad-out library for wasm32-unknown-unknown
+      - name: cog libraries for wasm32-unknown-unknown
         run: |
           set -euo pipefail
           rustup target add wasm32-unknown-unknown
-          cd src/cogs/virtual-pad-out
-          cargo build --locked --lib --target wasm32-unknown-unknown --profile release-wasm
-          test -s target/wasm32-unknown-unknown/release-wasm/cog_virtual_pad_out.wasm
+          for c in t8l-link gamepad-in gamepad-map virtual-pad-out; do
+            (cd "src/cogs/$c" && cargo rustc --locked --lib --crate-type cdylib --target wasm32-unknown-unknown --profile release-wasm)
+            test -s "src/cogs/$c/target/wasm32-unknown-unknown/release-wasm/cog_${c//-/_}.wasm"
+          done
 
   cross-build:
     runs-on: ubuntu-latest

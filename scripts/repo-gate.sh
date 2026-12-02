@@ -134,16 +134,19 @@ cleanup_round
 trap - EXIT
 
 step "wasm libraries in rust:1.95-bookworm"
+# Standalone cogs (src/cogs/*) whose library also ships as WASM (Android, iOS, browser).
+# Each is rlib-only in Cargo.toml; the cdylib comes from `cargo rustc --crate-type cdylib`.
+WASM_COGS="t8l-link gamepad-in gamepad-map virtual-pad-out"
 wasm_log="$(mktemp)"
 docker run --rm \
   -v "$ROOT":/work -w /work \
   -v weftos-cogs-a1-cargo-registry:/usr/local/cargo/registry \
   -v weftos-cogs-a1-cargo-git:/usr/local/cargo/git \
   -e CARGO_TARGET_DIR=/work/.cargo-target/wasm \
+  -e WASM_COGS="$WASM_COGS" \
   rust:1.95-bookworm \
   bash -c 'rustup target add wasm32-unknown-unknown && cargo build --locked --target wasm32-unknown-unknown -p cog-manager -p guide-view -p cog-ecg-scope -p cog-sound-scope -p cog-tof-scope --lib --profile release-wasm \
-    && cd src/cogs/virtual-pad-out \
-    && CARGO_TARGET_DIR=/work/.cargo-target/wasm-cogs cargo build --locked --target wasm32-unknown-unknown --lib --profile release-wasm' \
+    && for c in $WASM_COGS; do (cd src/cogs/$c && CARGO_TARGET_DIR=/work/.cargo-target/wasm-cogs cargo rustc --locked --lib --crate-type cdylib --target wasm32-unknown-unknown --profile release-wasm) || exit 1; done' \
   >"$wasm_log" 2>&1 || { tail -40 "$wasm_log"; rm -f "$wasm_log"; fail "wasm build"; }
 if grep -E '`(cog-manager|guide-view|cog-ecg-scope|cog-sound-scope|cog-tof-scope|sensor-guide)` \(lib\) generated' "$wasm_log"; then
   rm -f "$wasm_log"
@@ -156,8 +159,11 @@ for a in cog_manager.wasm guide_view.wasm cog_ecg_scope.wasm cog_sound_scope.was
   echo "-- $a"
 done
 
-[ -s "$ROOT/.cargo-target/wasm-cogs/wasm32-unknown-unknown/release-wasm/cog_virtual_pad_out.wasm" ] || fail "missing cog_virtual_pad_out.wasm"
-echo "-- cog_virtual_pad_out.wasm"
+for c in $WASM_COGS; do
+  a="cog_${c//-/_}.wasm"
+  [ -s "$ROOT/.cargo-target/wasm-cogs/wasm32-unknown-unknown/release-wasm/$a" ] || fail "missing $a"
+  echo "-- $a"
+done
 
 step "cog gate"
 export GUIDE_CHECK="$CARGO_TARGET_DIR/debug/guide-check"
