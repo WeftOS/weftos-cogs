@@ -116,6 +116,51 @@ impl FsStore {
         }
         Ok(())
     }
+
+    /// The names of the stored profiles, sorted. A directory that does not exist yet holds
+    /// no profiles and gives an empty list; any other failure to read it is an error. A file
+    /// that is not `<valid name>.toml` (a temp file, a note) is not a profile and is skipped.
+    ///
+    /// # Errors
+    /// [`ProfileError::Io`] when the directory exists but cannot be read.
+    pub fn list(&self) -> Result<Vec<ProfileName>, ProfileError> {
+        let io = |source| ProfileError::Io {
+            path: self.dir.clone(),
+            source,
+        };
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io(e)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let file = entry.map_err(io)?.file_name();
+            let Some(stem) = file.to_str().and_then(|f| f.strip_suffix(".toml")) else {
+                continue;
+            };
+            if let Ok(n) = ProfileName::new(stem) {
+                names.push(n);
+            }
+        }
+        names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(names)
+    }
+
+    /// Delete `<name>.toml`.
+    ///
+    /// # Errors
+    /// [`ProfileError::NotFound`] when there is no such profile, else [`ProfileError::Io`].
+    pub fn remove(&self, name: &ProfileName) -> Result<(), ProfileError> {
+        let path = self.path_of(name);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ProfileError::NotFound {
+                name: name.as_str().to_string(),
+            }),
+            Err(source) => Err(ProfileError::Io { path, source }),
+        }
+    }
 }
 
 impl ProfileStorage for FsStore {
@@ -245,6 +290,49 @@ mod tests {
             Err(ProfileError::Invalid(_))
         ));
         assert!(!store.dir().exists());
+    }
+
+    #[test]
+    fn list_is_sorted_skips_non_profiles_and_a_missing_dir_is_empty() {
+        let s = Scratch::new("list");
+        let store = FsStore::new(s.0.join("p"));
+        assert!(store.list().unwrap().is_empty(), "no directory yet");
+        store.save(&name("b game"), &Profile::standard()).unwrap();
+        store.save(&name("a"), &Profile::standard()).unwrap();
+        fs::write(store.dir().join("notes.txt"), "x").unwrap();
+        fs::write(store.dir().join("..bad.toml"), "x").unwrap();
+        fs::write(store.dir().join(".hidden.toml"), "x").unwrap();
+        let got: Vec<String> = store
+            .list()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().to_string())
+            .collect();
+        assert_eq!(got, ["a", "b game"]);
+    }
+
+    #[test]
+    fn list_of_a_path_that_is_a_file_is_an_error_not_empty() {
+        let s = Scratch::new("listfile");
+        let file = s.0.join("not-a-dir");
+        fs::write(&file, "x").unwrap();
+        assert!(matches!(
+            FsStore::new(file).list(),
+            Err(ProfileError::Io { .. })
+        ));
+    }
+
+    #[test]
+    fn remove_deletes_the_file_and_refuses_a_missing_one() {
+        let s = Scratch::new("remove");
+        let store = FsStore::new(s.0.clone());
+        store.save(&name("x"), &Profile::standard()).unwrap();
+        store.remove(&name("x")).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        assert!(matches!(
+            store.remove(&name("x")),
+            Err(ProfileError::NotFound { .. })
+        ));
     }
 
     #[test]

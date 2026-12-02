@@ -21,7 +21,7 @@ Packages under `src/cogs/` are not workspace members. `scripts/gate.sh` checks t
 
 Wasm builds run in the `rust:1.95-bookworm` container. The shell inside that image is `bash -c`. `bash -lc` drops `rustup` off `PATH`.
 
-The target is `wasm32-unknown-unknown` and the profile is `release-wasm`. The gate builds the libraries for `cog-manager`, `guide-view`, `cog-ecg-scope`, `cog-sound-scope`, and `cog-tof-scope`.
+The target is `wasm32-unknown-unknown` and the profile is `release-wasm`. The gate builds the libraries for `cog-manager`, `guide-view`, `cog-ecg-scope`, `cog-sound-scope`, `cog-tof-scope`, and `cog-t8l-scope`.
 
 ARM cog binaries use `scripts/cross-build.sh` and the image `weavelogic-cogs-cross:1.97.1`. That image is not the workspace compiler. The workspace stays on Rust 1.95.
 

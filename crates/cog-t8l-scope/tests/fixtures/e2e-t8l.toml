@@ -1,0 +1,31 @@
+# Test profile for the T8L chain end-to-end check (scripts/t8l-chain-e2e.sh and
+# tests/process_chain.rs). It reads the T8L channel stream by platform code: channels 0 to 5
+# on the XInput axes, and channel 6 above half travel as the A button. The T8L stream has
+# ten axes and no buttons, so it must not read buttons or a hat.
+
+schema = "gamepad.profile.v1"
+description = "end-to-end test profile for the T8L channel stream"
+
+[axes.rx]
+code = 0
+
+[axes.ry]
+code = 1
+
+[axes.ly]
+code = 2
+
+[axes.lx]
+code = 3
+
+[axes.lt]
+code = 4
+
+[axes.rt]
+code = 5
+
+[[buttons]]
+target = "A"
+axis_code = 6
+threshold = 0.5
+when = "above"

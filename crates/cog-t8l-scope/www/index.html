@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WeftOS T8L scope</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #08080a; overflow: hidden; }
+    #t8l_canvas { width: 100%; height: 100%; display: block; }
+    #loading { position: absolute; inset: 0; display: grid; place-items: center; color: #706e7a;
+               font: italic 13px system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <canvas id="t8l_canvas"></canvas>
+  <div id="loading">Loading weft-t8l-scope...</div>
+  <script type="module">
+    import init, { t8l_start } from "./pkg/cog_t8l_scope.js";
+    await init();
+    await t8l_start("t8l_canvas");
+    document.getElementById("loading").remove();
+  </script>
+</body>
+</html>

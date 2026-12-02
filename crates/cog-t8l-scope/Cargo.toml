@@ -1,0 +1,44 @@
+[package]
+name = "cog-t8l-scope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "egui scope for the T8L radio cogs (t8l-link, gamepad-in, gamepad-map, virtual-pad-out): device settings, live controller view and per-game profiles (native + wasm)"
+
+[lib]
+name = "cog_t8l_scope"
+path = "src/lib.rs"
+# cdylib for the wasm web build, rlib for the native binary.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "weft-t8l-scope"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+web-time = "1.1"
+# The cog libraries. The scope uses their pure parts only (codec/session, wire types, the
+# profile schema and the mapper); it never opens a port or a HID device itself.
+cog-t8l-link = { path = "../../src/cogs/t8l-link" }
+cog-gamepad-map = { path = "../../src/cogs/gamepad-map" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# Port enumeration only; default-features = false drops the libudev backend, as the cogs do.
+serialport = { version = "4", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow"] }
+# The browser Gamepad API source lives in the gamepad-in library.
+cog-gamepad-in = { path = "../../src/cogs/gamepad-in" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }

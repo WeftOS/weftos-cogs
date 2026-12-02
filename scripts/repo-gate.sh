@@ -145,16 +145,16 @@ docker run --rm \
   -e CARGO_TARGET_DIR=/work/.cargo-target/wasm \
   -e WASM_COGS="$WASM_COGS" \
   rust:1.95-bookworm \
-  bash -c 'rustup target add wasm32-unknown-unknown && cargo build --locked --target wasm32-unknown-unknown -p cog-manager -p guide-view -p cog-ecg-scope -p cog-sound-scope -p cog-tof-scope --lib --profile release-wasm \
+  bash -c 'rustup target add wasm32-unknown-unknown && cargo build --locked --target wasm32-unknown-unknown -p cog-manager -p guide-view -p cog-ecg-scope -p cog-sound-scope -p cog-tof-scope -p cog-t8l-scope --lib --profile release-wasm \
     && for c in $WASM_COGS; do (cd src/cogs/$c && CARGO_TARGET_DIR=/work/.cargo-target/wasm-cogs cargo rustc --locked --lib --crate-type cdylib --target wasm32-unknown-unknown --profile release-wasm) || exit 1; done' \
   >"$wasm_log" 2>&1 || { tail -40 "$wasm_log"; rm -f "$wasm_log"; fail "wasm build"; }
-if grep -E '`(cog-manager|guide-view|cog-ecg-scope|cog-sound-scope|cog-tof-scope|sensor-guide)` \(lib\) generated' "$wasm_log"; then
+if grep -E '`(cog-manager|guide-view|cog-ecg-scope|cog-sound-scope|cog-tof-scope|cog-t8l-scope|sensor-guide)` \(lib\) generated' "$wasm_log"; then
   rm -f "$wasm_log"
   fail "wasm lib generated warnings"
 fi
 rm -f "$wasm_log"
 wasm_dir="$ROOT/.cargo-target/wasm/wasm32-unknown-unknown/release-wasm"
-for a in cog_manager.wasm guide_view.wasm cog_ecg_scope.wasm cog_sound_scope.wasm cog_tof_scope.wasm; do
+for a in cog_manager.wasm guide_view.wasm cog_ecg_scope.wasm cog_sound_scope.wasm cog_tof_scope.wasm cog_t8l_scope.wasm; do
   [ -s "$wasm_dir/$a" ] || fail "missing $a"
   echo "-- $a"
 done

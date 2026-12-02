@@ -45,6 +45,21 @@ impl MemoryStorage {
         Ok(())
     }
 
+    /// The names held, sorted.
+    #[must_use]
+    pub fn names(&self) -> Vec<ProfileName> {
+        // Keys were validated as names when they went in.
+        self.files
+            .keys()
+            .filter_map(|k| ProfileName::new(k).ok())
+            .collect()
+    }
+
+    /// Forget `name`; true when it was held.
+    pub fn remove(&mut self, name: &ProfileName) -> bool {
+        self.files.remove(name.as_str()).is_some()
+    }
+
     /// The stored TOML text for `name`, if any.
     #[must_use]
     pub fn toml(&self, name: &ProfileName) -> Option<&str> {
@@ -84,6 +99,18 @@ mod tests {
         m.save(&name("a"), &p).unwrap();
         assert_eq!(m.load(&name("a")).unwrap(), p);
         assert!(m.toml(&name("a")).is_some());
+    }
+
+    #[test]
+    fn names_are_sorted_and_remove_forgets_one() {
+        let mut m = MemoryStorage::new();
+        m.save(&name("b"), &Profile::standard()).unwrap();
+        m.save(&name("a"), &Profile::standard()).unwrap();
+        let got: Vec<String> = m.names().iter().map(|n| n.as_str().to_string()).collect();
+        assert_eq!(got, ["a", "b"]);
+        assert!(m.remove(&name("a")));
+        assert!(!m.remove(&name("a")), "second remove finds nothing");
+        assert_eq!(m.names().len(), 1);
     }
 
     #[test]

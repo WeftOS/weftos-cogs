@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-exclude = ["src/cogs/*"]
+# `src/cogs/*` keeps the standalone cogs out of the workspace. Cargo does not expand a glob in
+# `exclude` when it decides whether a path dependency is a member, so the cogs that
+# cog-t8l-scope depends on are also named literally.
+exclude = [
+    "src/cogs/*",
+    "src/cogs/t8l-link",
+    "src/cogs/gamepad-in",
+    "src/cogs/gamepad-map",
+]
 members = [
     "crates/cog-sensor-sources",
     "crates/cog-companion",
@@ -16,6 +24,7 @@ members = [
     "crates/sensor-guide",
     "crates/cog-sound-scope",
     "crates/cog-tof-scope",
+    "crates/cog-t8l-scope",
 ]
 
 [workspace.package]
