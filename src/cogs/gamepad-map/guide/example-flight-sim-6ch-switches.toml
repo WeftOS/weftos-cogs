@@ -1,0 +1,37 @@
+# Example profile for a radio that also sends two switch channels (5 and 6) after the
+# four stick channels. A two-position switch swings from about -1 to +1; each one becomes
+# a button by an axis threshold. The frame must carry at least six axes (0 to 5) or the
+# cog refuses it.
+
+schema = "gamepad.profile.v1"
+description = "4 sticks plus two switch channels as buttons"
+
+[axes.rx]
+source = 0
+[axes.ry]
+source = 1
+invert = true
+[axes.lt]
+source = 2
+[axes.lx]
+source = 3
+
+# Channel 5, a two-position switch: gear up and down.
+[[buttons]]
+target = "A"
+axis = 4
+threshold = 0.5
+when = "above"
+
+# Channel 6, a three-position switch: low position and high position are two buttons.
+[[buttons]]
+target = "X"
+axis = 5
+threshold = -0.5
+when = "below"
+
+[[buttons]]
+target = "Y"
+axis = 5
+threshold = 0.5
+when = "above"
