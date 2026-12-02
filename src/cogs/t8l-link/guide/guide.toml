@@ -1,0 +1,34 @@
+# Guide for t8l-link (WeftOS ADR-104 guide format, schema 1).
+# Pages are Markdown files next to this one (guide/<page>.md).
+
+schema = 1
+title = "RadioMaster T8L link"
+sensor = "RadioMaster T8L radio controller over its USB serial port"
+cog = "t8l-link"
+cog_version = "0.1.0"
+medical = false
+pages = ["start", "setup", "safety", "troubleshoot", "api"]
+
+# Checklist step ids the companion app links to a page.
+[links]
+cog_installed = "setup"
+cog_running = "setup"
+no_source = "troubleshoot"
+writes = "safety"
+
+# Signal flow, left to right.
+[[flow]]
+name = "T8L"
+detail = "USB serial, 460800 8N1"
+
+[[flow]]
+name = "t8l-link"
+detail = "frame codec, read-only at start"
+
+[[flow]]
+name = "radio.t8l.state / .event"
+detail = "stdout JSON lines, cogbus on unix"
+
+[[flow]]
+name = "Companion app"
+detail = "sends radio.t8l.cmd"

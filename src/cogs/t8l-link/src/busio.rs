@@ -1,0 +1,97 @@
+//! The cogbus side (unix only): publish `radio.t8l.state/<name>` and `radio.t8l.event/<name>`,
+//! and take commands from `radio.t8l.cmd/*`. A background thread owns the connection and
+//! reconnects; the main loop publishes through [`BusSink`], which drops a body when the bus is
+//! down (stdout still carries it).
+
+use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cog_t8l_link::transport::Sink;
+use cog_t8l_link::wire::{parse_command_value, Topic, SCHEMA_CMD, TOPIC_CMD};
+use serde_json::Value;
+
+use crate::bus::{retry_after, wall_ns, Bus};
+use crate::stdio::Incoming;
+
+type Shared = Arc<Mutex<Option<Arc<Bus>>>>;
+
+#[derive(Clone)]
+pub struct BusSink {
+    shared: Shared,
+    source: String,
+}
+
+impl Sink for BusSink {
+    fn publish(&mut self, topic: Topic, body: &Value) {
+        let bus = self.shared.lock().ok().and_then(|g| g.clone());
+        let Some(bus) = bus.filter(|b| !b.is_closed()) else {
+            return;
+        };
+        if let Err(e) = bus.publish(
+            topic.name(),
+            &self.source,
+            topic.schema(),
+            wall_ns(),
+            body.clone(),
+        ) {
+            eprintln!("t8l-link: bus publish {}: {e}", topic.name());
+        }
+    }
+}
+
+/// Connect (and keep reconnecting) to the broker at `path`; commands go to `tx`.
+pub fn spawn(path: String, source: String, tx: Sender<Incoming>) -> BusSink {
+    let shared: Shared = Arc::default();
+    let sink = BusSink {
+        shared: shared.clone(),
+        source,
+    };
+    std::thread::spawn(move || loop {
+        let token = std::env::var("WEFTOS_COGBUS_TOKEN").unwrap_or_default();
+        let wait = match Bus::connect(&path, &token) {
+            Ok(bus) => match bus.subscribe(&format!("{TOPIC_CMD}/*"), SCHEMA_CMD) {
+                Ok(_) => {
+                    eprintln!("t8l-link: bus connected to {path} (node {})", bus.node_id);
+                    serve(bus, &shared, &tx);
+                    Duration::from_secs(2)
+                }
+                Err(e) => {
+                    eprintln!("t8l-link: bus subscribe: {e}");
+                    retry_after(&e)
+                }
+            },
+            Err(e) => {
+                eprintln!("t8l-link: bus: {e}");
+                retry_after(&e)
+            }
+        };
+        std::thread::sleep(wait);
+    });
+    sink
+}
+
+/// Forward commands until the connection closes.
+fn serve(bus: Bus, shared: &Shared, tx: &Sender<Incoming>) {
+    let Some(msgs) = bus.take_msgs() else {
+        return;
+    };
+    let bus = Arc::new(bus);
+    if let Ok(mut g) = shared.lock() {
+        *g = Some(bus.clone());
+    }
+    loop {
+        match msgs.recv_timeout(Duration::from_millis(500)) {
+            Ok(m) => {
+                if tx.send(parse_command_value(&m.body)).is_err() {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) if !bus.is_closed() => {}
+            Err(_) => break,
+        }
+    }
+    if let Ok(mut g) = shared.lock() {
+        *g = None;
+    }
+}

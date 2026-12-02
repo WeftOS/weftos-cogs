@@ -1,0 +1,48 @@
+[workspace]
+
+[package]
+name = "cog-t8l-link"
+version = "0.1.0"
+edition = "2021"
+description = "RadioMaster T8L link: talks to the radio over USB VCP serial, reads and (on request only) writes its settings"
+publish = false
+
+# The library holds the codec, the sans-IO session, the JSON-lines handling and the simulator.
+# It never opens a port, so it also builds for wasm32; the host supplies the byte transport.
+[lib]
+name = "cog_t8l_link"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "cog-t8l-link"
+path = "src/main.rs"
+
+[dependencies]
+cog-sensor-sources = { path = "../../../crates/cog-sensor-sources" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# `serialport` follows ld2450-radar (ADR-161): default-features = false drops the libudev
+# port-enumeration feature; the cog opens a caller-supplied device path and never enumerates.
+# Not built for wasm32, where the host supplies the transport.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+serialport = { version = "4", default-features = false }
+
+# The cogbus is a Unix socket with SCM_RIGHTS (ADR-122); it does not exist on Windows, where the
+# cog speaks JSON lines on stdin and stdout only.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Same profile as the workspace's `release-wasm` (the cog is outside the workspace, so it
+# carries its own copy).
+[profile.release-wasm]
+inherits = "release"
+opt-level = "z"
