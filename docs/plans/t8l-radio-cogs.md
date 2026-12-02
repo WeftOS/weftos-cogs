@@ -48,7 +48,7 @@ Each lane builds in its own worktree. Builds and tests run on the CI host, not t
 
 1. **Split approved** as in the table above.
 2. **Dependencies approved where a cog introduces them.** Cogs are standalone crates outside the workspace (`exclude = ["src/cogs/*"]`), so `gilrs` goes only into `gamepad-in/Cargo.toml` and `vigem-client` only into `virtual-pad-out/Cargo.toml`, under a Windows target. Nothing is added to the workspace `Cargo.toml`.
-3. **Test hosts:** Windows, macOS, Android and Apple devices. Windows (a test host with native Windows cargo) and macOS are the hosts for this card. Android and iOS hosting of cogs is not established and is out of scope for this card (see Open).
+3. **Test hosts:** Windows, macOS, Android and Apple (macOS and iOS). Android and iOS are in scope and run the cogs as WASM (see Transport).
 4. **Hardware check:** the owner connects the T8L when the cogs are ready to test.
 
 ## Contracts
@@ -70,6 +70,16 @@ Topic names and schemas follow the existing cog convention (`[[inputs]]` and `[[
 
 On Windows the chain is a pipe: `cog-gamepad-in | cog-gamepad-map | cog-virtual-pad-out`. The scope either joins the bus or starts the chain as child processes and talks to them over their stdin and stdout. JSON lines on stdout is already how cogs report. Reading stdin is new and is shared by all five crates.
 
+**WASM (Android, iOS, browser).** Each cog is a library plus a thin native binary. The library holds everything except platform I/O: the codec, the mapper, the frame builders and the JSON-lines handling. It compiles to `wasm32-unknown-unknown` (profile `release-wasm`, as the egui scopes already do) and to `wasm32-wasip2` for the WeftOS WASM host (ADR-100's `wasm/<id>.wasm` artifact).
+
+On wasm the host supplies I/O:
+- `gamepad-in` reads the browser Gamepad API (`web-sys`).
+- `t8l-link` takes a host-supplied byte stream. That stream is Web Serial where the browser has it, or the native app's USB serial otherwise, so the codec never depends on the transport.
+- `gamepad-map` has no I/O.
+- `virtual-pad-out` is Windows-only by nature. Its wasm build is the report-conversion core only.
+
+Every lane's CI run includes a `wasm32-unknown-unknown` build of its library.
+
 **Writes to the radio.** Only `t8l-link` opens the serial port, and it holds the port exclusively while it runs. Settings writes, bind, trim reset and calibration happen only on an explicit `radio.t8l.cmd`; nothing writes at start. The HTTP export stays read-only and loopback by default, as in the other cogs. Firmware flashing is deferred to a follow-up card unless the protocol spec shows a safe, documented flow.
 
 **Profiles.** Each profile is a TOML file in the user config directory (`<config>/weftos/gamepad-profiles/<game>.toml`). It holds the axis and button map, deadzone, curve and the launch command. The launch command is a fixed program path plus an argument list. It is never passed through a shell, and the scope runs it only when the user presses Launch.
@@ -77,7 +87,6 @@ On Windows the chain is a pipe: `cog-gamepad-in | cog-gamepad-map | cog-virtual-
 ## Open
 
 - `vigem-client` relies on the ViGEmBus driver. Its upstream maintenance status must be checked before the `virtual-pad-out` lane commits to it. A T8L in USB joystick mode already appears to Windows as a HID joystick, so `virtual-pad-out` is needed only for sims that require XInput or a remapped layout.
-- Android and iOS: gilrs platform coverage, and whether a cog process can run there at all, are not established. These need a follow-up card.
 
 ## Done when
 
