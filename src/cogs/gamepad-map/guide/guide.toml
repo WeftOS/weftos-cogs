@@ -1,0 +1,15 @@
+# Guide for gamepad-map (WeftOS ADR-104 guide format, schema 1). This cog has no hardware,
+# so there is no header, parts or wiring.
+
+schema = 1
+title = "Gamepad Map: profiles for sims and games"
+sensor = "Any HID game controller or RC radio in USB joystick mode"
+cog = "gamepad-map"
+cog_version = "0.1.0"
+medical = false
+pages = ["start", "profiles", "api", "troubleshoot", "glossary"]
+
+[links]
+profile_file = "profiles"
+frames = "api"
+refused = "troubleshoot"

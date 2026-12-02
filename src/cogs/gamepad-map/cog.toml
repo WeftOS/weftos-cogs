@@ -1,0 +1,100 @@
+[cog]
+id = "gamepad-map"
+name = "Gamepad Map"
+version = "0.1.0"
+category = "developer"
+description = "Applies a deadzone, response curve, calibration and a per-game profile to gamepad frames and emits XInput-shaped mapped frames. Profiles are TOML files (axis map, button map including axis-threshold buttons for radio switches, and a stored launch command that this cog never runs). Reads JSON lines on stdin and writes them on stdout everywhere; on Unix it also joins the cogbus. A malformed line is counted and skipped, and a frame the profile cannot be applied to is refused, never filled in."
+binary = "cog-gamepad-map-arm"
+hardware_requirement = ["pi-zero-2w", "v0-appliance"]
+# interfaces: none. It reads stdin and the cogbus, and touches no device.
+interfaces = ["none"]
+
+[config]
+
+[config.simulate]
+type = "boolean"
+label = "Simulate"
+description = "Map synthetic frames through the same mapper instead of reading stdin (testing without a controller). The provenance of each output is marked simulated"
+default = false
+cli_arg = "--simulate"
+advanced = true
+
+[config.profile]
+type = "string"
+label = "Start profile"
+description = "Name of a stored profile (<name>.toml in the profiles directory) to start on. Empty uses the built-in standard mapping. A profile that is missing or invalid stops the cog at start"
+default = ""
+cli_arg = "--profile"
+
+[config.profiles_dir]
+type = "string"
+label = "Profiles directory"
+description = "Directory of <name>.toml profiles. Empty uses <user config dir>/weftos/gamepad-profiles"
+default = ""
+cli_arg = "--profiles-dir"
+advanced = true
+
+[config.frames]
+type = "integer"
+label = "Frame limit"
+description = "Exit after this many mapped frames; 0 runs until the input ends"
+default = 0
+min = 0
+cli_arg = "--frames"
+advanced = true
+
+[config.rate_hz]
+type = "integer"
+label = "Simulator rate"
+description = "Synthetic frames per second under --simulate"
+default = 50
+min = 1
+max = 1000
+cli_arg = "--rate-hz"
+advanced = true
+
+[config.bus]
+type = "string"
+label = "Cogbus socket"
+description = "Unix socket of the cogbus. Empty (and no WEFTOS_COGBUS) means stdin and stdout only. Not available on Windows"
+default = ""
+cli_arg = "--bus"
+advanced = true
+
+[config.name]
+type = "string"
+label = "Source id"
+description = "Source id the mapped frames are published under on the bus"
+default = "gamepad0"
+cli_arg = "--name"
+advanced = true
+
+[config.source]
+type = "string"
+label = "Frame source"
+description = "Read frames only from this source id on the bus; empty reads every source"
+default = ""
+cli_arg = "--source"
+advanced = true
+
+# What this cog reads and publishes.
+[[inputs]]
+topic = "input.gamepad.frame"
+schema = "gamepad.frame.v1"
+policy = "drop-oldest"
+
+[[inputs]]
+topic = "input.gamepad.profile"
+schema = "gamepad.profile.v1"
+policy = "block"
+
+[[outputs]]
+topic = "input.gamepad.mapped"
+schema = "gamepad.mapped.v1"
+class = "reading"
+rate = "one per input frame"
+
+[console]
+allowed_commands = ["--help", "--once --simulate"]
+max_runtime_secs = 15
+output_limit_bytes = 65536

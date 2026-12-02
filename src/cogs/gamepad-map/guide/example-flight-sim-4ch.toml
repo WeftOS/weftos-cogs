@@ -1,0 +1,49 @@
+# Example profile for a 4-channel RC radio flying a simulator.
+#
+# The radio is in USB joystick mode and sends channels in AETR order as frame axes:
+# 0 aileron, 1 elevator, 2 throttle, 3 rudder. Copy to
+# <config dir>/weftos/gamepad-profiles/flight-sim-4ch.toml and adjust the calibration
+# numbers to what your radio reports at full travel.
+
+schema = "gamepad.profile.v1"
+description = "4-channel radio on a flight simulator: aileron and elevator on the right stick, rudder on the left stick X, throttle on the left trigger"
+
+# Stored for a front end to offer a Launch button. This cog never runs it. The program is a
+# fixed path and the arguments are separate strings; nothing goes through a shell.
+[launch]
+program = "C:/Sims/FlightSim/sim.exe"
+args = ["--fullscreen"]
+
+# Aileron: a little deadzone for stick noise and a soft centre.
+[axes.rx]
+source = 0
+deadzone = 0.03
+curve = 1.4
+
+# Elevator: sims usually want pull-back as positive, so invert.
+[axes.ry]
+source = 1
+invert = true
+deadzone = 0.03
+curve = 1.4
+
+# Throttle: the radio's throttle stick does not rest at the centre. The calibration says
+# raw -0.92 is idle and raw 0.94 is full; the centre value sits half way between them.
+[axes.lt]
+source = 2
+[axes.lt.calibration]
+min = -0.92
+center = 0.01
+max = 0.94
+
+# Rudder.
+[axes.lx]
+source = 3
+deadzone = 0.04
+
+# Throttle cut: pressing B when the throttle stick is right at idle.
+[[buttons]]
+target = "B"
+axis = 2
+threshold = -0.95
+when = "below"
