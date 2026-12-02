@@ -1,7 +1,7 @@
 //! A fake T8L. It answers host frames with the spec's vector frames (V4 channel map, V5 trim and
 //! centre, V14 device info), decoded by the same decoder as a real radio's bytes, and applies
 //! the settings writes the cog can send so a write-then-read-back round trip works. The status,
-//! centre-ADC and live-ADC replies have no spec vector, so they are built here with the real
+//! centre-ADC, live-ADC and raw-channel replies have no spec vector, so they are built here with the real
 //! CRC; they are synthetic like the vectors. Everything it produces is simulated and is marked so.
 
 use crate::codec::encode_response;
@@ -13,6 +13,7 @@ pub struct Simulator {
     map: Vec<u8>,
     trim: Vec<u8>,
     ticks: u32,
+    channel_ticks: u32,
 }
 
 impl Default for Simulator {
@@ -35,6 +36,7 @@ impl Simulator {
             map: data_of(V4),
             trim: data_of(V5),
             ticks: 0,
+            channel_ticks: 0,
         }
     }
 
@@ -61,6 +63,7 @@ impl Simulator {
             (0x1F, _) => Self::reply(0x12, &self.trim),
             (0x22, [0x04]) => Self::reply(0x34, &[0x00, 0x08].repeat(4)),
             (0x04, _) => self.adc(),
+            (0x02, _) => self.channels(),
             (0x10, [v]) => {
                 self.map[51] = *v;
                 Vec::new()
@@ -84,6 +87,26 @@ impl Simulator {
     fn set(&mut self, at: usize, bytes: &[u8]) -> Vec<u8> {
         self.info[at..at + bytes.len()].copy_from_slice(bytes);
         Vec::new()
+    }
+
+    /// A `22` frame: six header bytes, then ten channels. Channels 0 and 1 sweep the page's
+    /// 988..2012 range in opposite directions; the rest rest at mid (1500).
+    fn channels(&mut self) -> Vec<u8> {
+        self.channel_ticks = self.channel_ticks.wrapping_add(1);
+        let phase = (self.channel_ticks % 100) as i32;
+        let tri = if phase < 50 { phase } else { 100 - phase }; // 0..=50..=0
+        let up = (988 + tri * 1024 / 50) as u16;
+        let down = 988 + 2012 - up;
+        let mut d = vec![0u8; 6];
+        for ch in 0..10 {
+            let v = match ch {
+                0 => up,
+                1 => down,
+                _ => 1500u16,
+            };
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        Self::reply(0x22, &d)
     }
 
     /// A `33` frame with the four sticks swinging between 300 and 3600 and the pot at centre.

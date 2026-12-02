@@ -8,9 +8,9 @@ pub mod response;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use command::Command;
 pub use command::{
-    centre_from_percent, Calibration, ChannelConfig, Command, EncodeError, RateExpo, StickCal,
-    LUA_MODE_TX,
+    centre_from_percent, Calibration, ChannelConfig, EncodeError, RateExpo, StickCal,
 };
 pub use crc::crc8;
 pub use decoder::{encode_response, Decoder, DecoderStats, Frame};

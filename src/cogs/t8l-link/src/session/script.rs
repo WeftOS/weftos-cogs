@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use super::{Failure, Session};
-use crate::codec::{Command, LUA_MODE_TX};
+use super::{is_t8l, Failure, Session};
+use crate::codec::Command;
 use crate::wire::{CalStep, Cmd, SettingsWrite};
 
 #[derive(Debug, Clone)]
@@ -65,6 +65,28 @@ pub(super) fn request(cmd: Command, tries: u8, timeout: u64) -> Step {
 }
 
 impl Session {
+    /// Refuse a write until the radio has said it is a T8L. The snapshot's device info is the
+    /// evidence: it is absent when the startup read failed (or a later reply did not parse),
+    /// and a different device name means the protocol here may not be the one this cog knows.
+    fn require_identified(&self, what: &str) -> Result<(), Failure> {
+        match self.snap.info.as_ref() {
+            Some(i) if is_t8l(&i.device_name) => Ok(()),
+            Some(i) => Err((
+                "not_identified",
+                format!(
+                    "the radio reports itself as {:?}, not a T8L, so {what} is refused",
+                    i.device_name
+                ),
+            )),
+            None => Err((
+                "not_identified",
+                format!(
+                    "the radio has not identified itself (no device info yet), so {what} is refused; run read_settings or version first"
+                ),
+            )),
+        }
+    }
+
     /// Turn a command into its script. Local effects (sweep start, reset) happen here.
     pub(super) fn build_job(&mut self, id: Value, cmd: &Cmd) -> Result<Job, Failure> {
         let t = self.timing.clone();
@@ -92,6 +114,7 @@ impl Session {
                 ],
             ),
             Cmd::WriteSettings(w) => {
+                self.require_identified("write_settings")?;
                 let frames = w
                     .commands()
                     .map_err(|e| ("invalid_argument", e.to_string()))?;
@@ -111,6 +134,7 @@ impl Session {
                 ("write_settings", s)
             }
             Cmd::TrimReset => {
+                self.require_identified("trim_reset")?;
                 let s = vec![
                     Step::Send(Command::WriteTrims([0; 4])),
                     Step::Pause(t.settle),
@@ -121,23 +145,16 @@ impl Session {
                 retry = Some((s.clone(), 2));
                 ("trim_reset", s)
             }
-            Cmd::Bind { param_num } => {
-                let lua = |value| Command::LuaParamWrite {
-                    mode: LUA_MODE_TX,
-                    param: *param_num,
-                    value,
-                };
-                (
-                    "bind",
-                    vec![
-                        Step::Send(lua(1)),
-                        Step::Pause(t.bind_wait),
-                        Step::Send(lua(6)),
-                        Step::Finish(Detail::Note(
-                            "bind start and end frames sent; the radio does not acknowledge them",
-                        )),
-                    ],
-                )
+            Cmd::Bind => {
+                // Bind writes an ELRS Lua parameter, and which one is the radio's to say: the
+                // page reads the parameter list and takes the entry named Bind. The spec does
+                // not decode that list (docs/hardware/t8l-protocol.md, "Bind"), so there is no
+                // parameter number this cog can know, and it writes none rather than guess:
+                // values 4 and 5 on the wrong parameter open the Enable-WiFi dialog.
+                return Err((
+                    "refused",
+                    "bind is not available: it must write the ELRS parameter named Bind, found by reading the radio's parameter list, and the protocol spec does not describe that list's format; no parameter number is taken from the caller and nothing was sent".into(),
+                ));
             }
             Cmd::Calibrate(CalStep::Centre) => (
                 "calibrate",
@@ -156,6 +173,7 @@ impl Session {
                 ("calibrate", vec![Step::Finish(Detail::Calibration)])
             }
             Cmd::Calibrate(CalStep::Done) => {
+                self.require_identified("calibrate done")?;
                 let cal = self.tracker.build().map_err(|e| ("refused", e))?;
                 self.tracker.sweeping = false;
                 let mut s = Vec::new();

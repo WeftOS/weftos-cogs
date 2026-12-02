@@ -22,8 +22,6 @@ pub struct Timing {
     /// Calibration write: 3 sends, 500 ms apart.
     pub calib_gap: u64,
     pub calib_sends: u8,
-    /// Bind: 2000 ms between start and end.
-    pub bind_wait: u64,
     pub state_min_gap: u64,
     pub state_heartbeat: u64,
 }
@@ -41,7 +39,6 @@ impl Default for Timing {
             settle: 120,
             calib_gap: 500,
             calib_sends: 3,
-            bind_wait: 2000,
             state_min_gap: 200,
             state_heartbeat: 5000,
         }
@@ -58,7 +55,6 @@ impl Timing {
             send_gap: 1,
             settle: 2,
             calib_gap: 10,
-            bind_wait: 20,
             state_min_gap: 1,
             state_heartbeat: 1000,
             ..Self::default()

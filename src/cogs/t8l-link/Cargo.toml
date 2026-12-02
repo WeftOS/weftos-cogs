@@ -22,14 +22,18 @@ name = "cog-t8l-link"
 path = "src/main.rs"
 
 [dependencies]
-cog-sensor-sources = { path = "../../../crates/cog-sensor-sources" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # `serialport` follows ld2450-radar (ADR-161): default-features = false drops the libudev
 # port-enumeration feature; the cog opens a caller-supplied device path and never enumerates.
 # Not built for wasm32, where the host supplies the transport.
+#
+# `cog-sensor-sources` is used only by the binary (`handle_help`). Cargo cannot mark a
+# dependency bin-only, so it is kept out of the wasm32 graph instead: it carries TCP and UDP
+# code the browser build must not see, and the library does not use it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cog-sensor-sources = { path = "../../../crates/cog-sensor-sources" }
 serialport = { version = "4", default-features = false }
 
 # The cogbus is a Unix socket with SCM_RIGHTS (ADR-122); it does not exist on Windows, where the

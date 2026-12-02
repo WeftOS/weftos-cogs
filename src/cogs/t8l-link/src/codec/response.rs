@@ -63,7 +63,9 @@ pub struct DeviceInfo {
     pub calibrated: u8,
     pub connect_protocol: u8,
     pub channel_count: u8,
-    pub secret_key: u8,
+    /// Whether the radio reports a non-zero secret-key byte. The byte itself is never kept or
+    /// published: the cog has no use for it and the bus reaches every subscriber.
+    pub secret_key_present: bool,
     pub power: u8,
     pub remote_class: u8,
     pub mixed_control: u8,
@@ -318,7 +320,7 @@ fn parse_info(d: &[u8]) -> DeviceInfo {
         calibrated: d[143],
         connect_protocol: d[144],
         channel_count: d[145],
-        secret_key: d[146],
+        secret_key_present: d[146] != 0,
         power: d[147],
         remote_class: d[148],
         mixed_control: d[149],

@@ -3,7 +3,7 @@ id = "t8l-link"
 name = "T8L Radio Link"
 version = "0.1.0"
 category = "industrial"
-description = "Talks to a RadioMaster T8L over its USB VCP serial port and is the only process that opens it. At start it only reads: the device info (version, firmware, serial) and the channel map and trim/centre settings, then it polls the radio's status once a second. It publishes the radio's state as radio.t8l.state (t8l.state.v1) and each command's result as radio.t8l.event (t8l.event.v1). It writes to the radio only when it receives a radio.t8l.cmd (t8l.cmd.v1): write_settings, bind, trim_reset or calibrate; every command carries a client id that the event echoes. Each settings write is read back and reported as not_confirmed if the radio does not show it. The protocol was reverse-engineered from the vendor's public web page and has not been tested against hardware: the guide lists what is not established. Commands arrive as JSON lines on stdin (every platform) and, on unix, on the cogbus; output goes to stdout and the bus. Firmware flashing is not implemented."
+description = "Talks to a RadioMaster T8L over its USB VCP serial port and is the only process that opens it. At start it only reads: the device info (version, firmware, serial) and the channel map and trim/centre settings, then it polls the radio's status once a second. It publishes the radio's state as radio.t8l.state (t8l.state.v1) and each command's result as radio.t8l.event (t8l.event.v1). It writes to the radio only when it receives a radio.t8l.cmd (t8l.cmd.v1): write_settings, trim_reset or calibrate (bind is refused: it needs the radio's parameter list, which is not decoded, and the cog never writes a parameter the caller names); every command carries a client id that the event echoes. Writes are refused (not_identified) until the radio has identified itself as a T8L. Each settings write is read back; if the radio does not show the value, the whole write is sent again, up to two more times (so a setting can be written three times), and then reported as not_confirmed. With --channels it also reads the radio's raw channels (a read) and publishes them as input.gamepad.frame (gamepad.frame.v1), 50 per second by default. The protocol was reverse-engineered from the vendor's public web page and has not been tested against hardware: the guide lists what is not established. Commands arrive as JSON lines on stdin (every platform) and, on unix, on the cogbus from the one source named by --cmd-source (none by default); output goes to stdout and the bus. Firmware flashing is not implemented."
 binary = "cog-t8l-link"
 hardware_requirement = ["v0-appliance"]
 # interfaces: src/serial.rs: uart (the T8L's USB VCP serial port, opened with serialport on --device)
@@ -14,7 +14,7 @@ interfaces = ["uart"]
 [config.device]
 type = "string"
 label = "Serial port"
-description = "The T8L's serial device: /dev/ttyACM0 on Linux, /dev/cu.usbmodemXXXX on macOS, COM3 on Windows. Set it to the port the radio shows up as; the cog does not search for it"
+description = "The T8L's serial device: /dev/ttyACM0 on Linux, /dev/cu.usbmodemXXXX on macOS, COM3 on Windows. Only /dev/tty*, /dev/cu.*, /dev/serial/by-id/* and COMn (or \\\\.\\COMn) are accepted. Set it to the port the radio shows up as; the cog does not search for it"
 default = "/dev/ttyACM0"
 cli_arg = "--device"
 
@@ -35,6 +35,33 @@ label = "Name"
 description = "Source id on the bus topics: radio.t8l.state/<name> and radio.t8l.event/<name>"
 default = "t8l0"
 cli_arg = "--name"
+advanced = true
+
+[config.cmd_source]
+type = "string"
+label = "Command source"
+description = "The one cogbus source id whose radio.t8l.cmd/<id> commands are accepted. Empty (the default): no commands from the bus, only stdin. No wildcard. Needs the cogbus"
+default = ""
+cli_arg = "--cmd-source"
+advanced = true
+
+[config.channels]
+type = "boolean"
+label = "Publish channels"
+description = "Read the radio's raw channels (a read, never a write) and publish them as input.gamepad.frame (gamepad.frame.v1) so the gamepad chain can use the radio without a Windows input API. Off by default; not combinable with --once"
+default = false
+cli_arg = "--channels"
+advanced = true
+
+[config.channels_hz]
+type = "integer"
+label = "Channel rate"
+description = "Raw-channel reads per second with --channels. 50 matches the vendor page's 20 ms poll; 50 is also the most the 20 ms frame spacing allows"
+default = 50
+min = 1
+max = 50
+unit = "Hz"
+cli_arg = "--channels-hz"
 advanced = true
 
 [config.simulate]
@@ -61,6 +88,12 @@ topic = "radio.t8l.event"
 schema = "t8l.event.v1"
 class = "event"
 rate = "one per command, plus one at start"
+
+[[outputs]]
+topic = "input.gamepad.frame"
+schema = "gamepad.frame.v1"
+class = "reading"
+rate = "only with --channels: --channels-hz (default 50) per second while the radio answers, else a no-reading frame every 500 ms"
 
 [console]
 # Read-only: --simulate and a missing device never write; --once reads and exits. No command here
