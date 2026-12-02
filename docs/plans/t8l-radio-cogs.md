@@ -86,6 +86,8 @@ Every lane's CI run includes a `wasm32-unknown-unknown` build of its library.
 
 ## Open
 
+- On Windows, gilrs's default Windows Gaming Input backend delivers events only to a process that owns a focused window (gilrs 0.11.2 README). A headless `gamepad-in` in a pipe will therefore not see the T8L while a sim has focus. Options: host `gamepad-in` inside the scope app, use a raw HID / DirectInput backend, or read live channel data over `t8l-link`, if the protocol has it. To be decided before the Windows hardware test.
+- gilrs lists Android as unsupported and does not list iOS. On mobile, `gamepad-in` uses the browser Gamepad API (WASM). Whether Android and iOS web views expose that API is not established.
 - `vigem-client` relies on the ViGEmBus driver. Its upstream maintenance status must be checked before the `virtual-pad-out` lane commits to it. A T8L in USB joystick mode already appears to Windows as a HID joystick, so `virtual-pad-out` is needed only for sims that require XInput or a remapped layout.
 
 ## Done when
