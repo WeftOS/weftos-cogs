@@ -1,6 +1,6 @@
 # T8L radio manager as cogs
 
-Status: approved 2026-12-02 (split, dependencies, test hosts). Branch `feat/t8l-radio-cogs`.
+Status: implemented 2026-12-02; hardware test pending. Approved 2026-12-02 (split, dependencies, test hosts). Branch `feat/t8l-radio-cogs`.
 
 Date: 2026-12-02
 
@@ -101,9 +101,22 @@ Every lane's CI run includes a `wasm32-unknown-unknown` build of its library.
 
 ## Open
 
-- On Windows, gilrs's default Windows Gaming Input backend delivers events only to a process that owns a focused window (gilrs 0.11.2 README). A headless `gamepad-in` in a pipe will therefore not see the T8L while a sim has focus. Options: host `gamepad-in` inside the scope app, use a raw HID / DirectInput backend, or read live channel data over `t8l-link`, if the protocol has it. To be decided before the Windows hardware test.
+- On Windows, gilrs's default Windows Gaming Input backend delivers events only to a process that owns a focused window (gilrs 0.11.2 README). A headless `gamepad-in` in a pipe will therefore not see the T8L while a sim has focus. Resolved for the T8L: `t8l-link --channels` reads the live channels over serial (command `02`) and publishes them as gamepad frames, so the Windows chain does not depend on window focus. Other controllers on Windows still need `gamepad-in` hosted in a focused window (the scope app) or a raw HID backend.
 - gilrs lists Android as unsupported and does not list iOS. On mobile, `gamepad-in` uses the browser Gamepad API (WASM). Whether Android and iOS web views expose that API is not established.
-- `vigem-client` relies on the ViGEmBus driver. Its upstream maintenance status must be checked before the `virtual-pad-out` lane commits to it. A T8L in USB joystick mode already appears to Windows as a HID joystick, so `virtual-pad-out` is needed only for sims that require XInput or a remapped layout.
+- `vigem-client` relies on the ViGEmBus driver. ViGEmBus is retired upstream (archived, last release 2023-11, no successor; ADR-192). The cog uses it behind a `VirtualPad` trait so a replacement backend can be added. A T8L in USB joystick mode already appears to Windows as a HID joystick, so `virtual-pad-out` is needed only for sims that require XInput or a remapped layout.
+
+## Status (2026-12-02)
+
+| Item | State |
+|---|---|
+| Protocol spec | `docs/hardware/t8l-protocol.md`, from the vendor page only |
+| `t8l-link`, `gamepad-in`, `gamepad-map`, `virtual-pad-out` | built; the cog gate (`--fast`), the WASM library build and `x86_64-pc-windows-msvc` checks pass for each |
+| `cog-t8l-scope` | built; clippy, tests, the WASM build and the Windows check pass |
+| End-to-end (simulate) | `scripts/t8l-chain-e2e.sh`: `t8l-link --simulate --channels` into `gamepad-map` into `virtual-pad-out --dry-run`, mapped reports arrive |
+| rust-review | one pass over the four cogs; every Must fix and Should fix item is fixed, with tests |
+| Hardware | not run: no T8L connected, and the virtual pad has not run on Windows |
+| Bind | refused until the ELRS parameter list format is decoded (needs a capture) |
+| WASM I/O | Web Serial is a stub; the browser Gamepad API source has not run in a browser |
 
 ## Done when
 

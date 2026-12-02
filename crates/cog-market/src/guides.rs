@@ -17,6 +17,8 @@ pub const GUIDES: &[(&str, &str)] = &[
     ("camera", include_str!("../catalog/guides/camera.json")),
     ("can-anomaly", include_str!("../catalog/guides/can-anomaly.json")),
     ("can-fd", include_str!("../catalog/guides/can-fd.json")),
+    ("gamepad-in", include_str!("../catalog/guides/gamepad-in.json")),
+    ("gamepad-map", include_str!("../catalog/guides/gamepad-map.json")),
     ("hlk-as201", include_str!("../catalog/guides/hlk-as201.json")),
     ("ld1040c-motion", include_str!("../catalog/guides/ld1040c-motion.json")),
     ("ld2450-radar", include_str!("../catalog/guides/ld2450-radar.json")),
@@ -29,7 +31,9 @@ pub const GUIDES: &[(&str, &str)] = &[
     ("sen0628-tof", include_str!("../catalog/guides/sen0628-tof.json")),
     ("sound-detect", include_str!("../catalog/guides/sound-detect.json")),
     ("spectrum", include_str!("../catalog/guides/spectrum.json")),
+    ("t8l-link", include_str!("../catalog/guides/t8l-link.json")),
     ("tts", include_str!("../catalog/guides/tts.json")),
+    ("virtual-pad-out", include_str!("../catalog/guides/virtual-pad-out.json")),
     ("vision-detect", include_str!("../catalog/guides/vision-detect.json")),
     ("wake-word", include_str!("../catalog/guides/wake-word.json")),
 ];

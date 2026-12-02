@@ -54,6 +54,13 @@ cogbus topic, which stays on the node until an operator exposes it. See the
 | `mentra-live` | Mentra Live glasses | companion presence/battery bridge |
 | `bridge` | — | receives remote nodes' readings into the Seed store |
 | `catalog` | — | the on-Seed hardware catalog app |
+| `t8l-link` | RadioMaster T8L | radio settings and live channels over USB serial |
+| `gamepad-in` | any HID joystick/gamepad | axes, buttons, hats (gilrs; evdev on Linux; browser Gamepad API in WASM) |
+| `gamepad-map` | — | deadzone, curve, calibration and per-game profiles |
+| `virtual-pad-out` | — | mapped input as a virtual Xbox 360 pad on Windows (ViGEmBus) |
+
+The four T8L cogs and the `cog-t8l-scope` companion app are described in the
+[T8L radio manager guide](docs/guides/t8l-radio-manager.md).
 
 ## Build
 
