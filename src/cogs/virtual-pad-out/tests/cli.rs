@@ -2,9 +2,9 @@
 //! no-backend answer, and the dry-run path with its neutralise-on-stall and
 //! neutralise-on-end behaviour.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_cog-virtual-pad-out"))
@@ -38,6 +38,8 @@ fn unknown_and_invalid_arguments_are_refused() {
         &["--timeout-ms", "1"],
         &["--dry-run", "--probe"],
         &["--bus", "rel"],
+        &["--source", "*"],
+        &["--source", "a/b"],
     ] {
         let out = bin().args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -137,5 +139,49 @@ fn dry_run_neutralises_a_stalled_pipe_while_stdin_stays_open() {
     assert_eq!(
         n[0]["reason"], "stale",
         "the stall, not the end of input, released the pad"
+    );
+}
+
+/// The whole binary, with garbage arriving every millisecond (far faster than the loop's
+/// tick) while a button is held: the pad must be released while the garbage is still
+/// flowing, not only once it stops.
+#[test]
+fn dry_run_releases_a_held_button_while_garbage_keeps_arriving() {
+    let mut child = bin()
+        .args(["--dry-run", "--timeout-ms", "100"])
+        .env_remove("WEFTOS_COGBUS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut seen: Vec<(Instant, serde_json::Value)> = Vec::new();
+        for line in BufReader::new(stdout).lines() {
+            let line = line.unwrap();
+            seen.push((Instant::now(), serde_json::from_str(&line).unwrap()));
+        }
+        seen
+    });
+    writeln!(stdin, "{HELD}").unwrap();
+    stdin.flush().unwrap();
+    let garbage_until = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < garbage_until {
+        writeln!(stdin, "garbage").unwrap();
+        stdin.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(stdin);
+    child.wait().unwrap();
+    let seen = reader.join().unwrap();
+    let stale = seen
+        .iter()
+        .find(|(_, e)| e["event"] == "neutralised" && e["reason"] == "stale")
+        .unwrap_or_else(|| panic!("no stale release at all: {seen:?}"));
+    assert!(
+        stale.0 < garbage_until - Duration::from_millis(300),
+        "released only after the garbage stopped"
     );
 }

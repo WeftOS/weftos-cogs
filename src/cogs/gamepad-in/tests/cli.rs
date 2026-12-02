@@ -30,6 +30,7 @@ fn unknown_and_malformed_arguments_are_refused_with_exit_2_and_empty_stdout() {
         &["--once", "--exec", "sh"][..],
         &["--rate", "0"],
         &["--rate", "fast"],
+        &["--rate", "9"],
         &["--device"],
         &["--source", "a/b"],
     ] {
@@ -38,6 +39,18 @@ fn unknown_and_malformed_arguments_are_refused_with_exit_2_and_empty_stdout() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert!(!out.stderr.is_empty(), "{args:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_bus_path_is_refused_with_exit_2() {
+    let out = bin()
+        .args(["--once", "--simulate", "--bus", "relative.sock"])
+        .env_remove("WEFTOS_COGBUS")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

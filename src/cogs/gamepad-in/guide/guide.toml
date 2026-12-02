@@ -3,7 +3,7 @@
 
 schema = 1
 title = "Game controller input"
-sensor = "Any USB or Bluetooth HID joystick or gamepad, read through gilrs"
+sensor = "Any USB or Bluetooth HID joystick or gamepad, read through gilrs (Windows, macOS) or evdev (Linux)"
 cog = "gamepad-in"
 cog_version = "0.1.0"
 medical = false
@@ -20,7 +20,7 @@ name = "Controller"
 detail = "USB or Bluetooth HID"
 
 [[flow]]
-name = "gilrs (or the browser Gamepad API)"
+name = "gilrs, evdev or the browser Gamepad API"
 detail = "axes, buttons, hats"
 
 [[flow]]

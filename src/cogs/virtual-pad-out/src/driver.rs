@@ -248,17 +248,21 @@ mod tests {
         assert!(sh.lock().unwrap().sent.is_empty());
     }
 
+    /// Refused frames do not refresh the stall clock. The loop that runs the stall check
+    /// after every event is tested in `main.rs` (`garbage_faster_than_the_tick_...`), where
+    /// the real loop is driven; here only the driver's own bookkeeping is pinned.
     #[test]
-    fn refused_frames_do_not_keep_the_pad_alive() {
+    fn a_refused_frame_is_counted_and_does_not_refresh_the_stall_clock() {
         let (mut d, _, t0) = setup(100);
         d.frame(&held(), t0);
-        // Garbage every 10 ms for 150 ms: past the 100 ms timeout the pad must be released.
-        for i in 1..=15 {
-            d.refused();
-            let _ = d.tick(t0 + Duration::from_millis(i * 10));
-        }
-        assert_eq!(d.stats.refused, 15);
-        assert!(!d.is_live(), "garbage must not hold the pad");
+        d.refused();
+        assert_eq!(d.stats.refused, 1);
+        assert_eq!(d.tick(t0 + Duration::from_millis(100)), None);
+        assert_eq!(
+            d.tick(t0 + Duration::from_millis(101)),
+            Some(Notice::Neutralised(Reason::Stale)),
+            "the refused frame at t0 must not have restarted the 100 ms clock"
+        );
     }
 
     #[test]

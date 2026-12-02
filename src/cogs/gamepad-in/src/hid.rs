@@ -1,83 +1,44 @@
-//! The gilrs adapter: the only file that touches the input library.
+//! The platform input layers behind [`PadSource`]: the only code that touches an input
+//! library.
 //!
-//! gilrs keeps a state cache per device that is filled by events, so an element (axis or
-//! button) is listed once it has reported. A stick that has never moved since connect may
-//! be absent from the first frames; the frame's `axis_codes` and `button_codes` say which
-//! elements are present. gilrs's default filters (dead zone, jitter, d-pad-to-button) are
-//! switched off so the values are the device's own; dead zones are the mapping cog's job.
+//! - Windows and macOS: gilrs (`hid_gilrs`).
+//! - Linux: the pure-Rust evdev crate over `/dev/input/event*` (`hid_evdev`). gilrs on
+//!   Linux needs the system libudev, which the CI build and the ARM cross-builds lack.
+//! - Anything else native: no backend; the cog reports `no_source` and says so.
+//!
+//! The browser build reads the Gamepad API in `web` instead.
 
-use gilrs::ev::AxisOrBtn;
-use gilrs::{Axis, GamepadId, Gilrs, GilrsBuilder};
-
-use crate::frame::{uuid_hex, Device, Provenance, RawState};
 use crate::pad::PadSource;
 
-pub struct GilrsPads {
-    g: Gilrs,
+#[cfg(any(windows, target_os = "macos"))]
+mod gilrs_backend {
+    pub use crate::hid_gilrs::GilrsPads as Pads;
 }
 
-impl GilrsPads {
-    pub fn open() -> Result<Self, String> {
-        GilrsBuilder::new()
-            .with_default_filters(false)
-            .build()
-            .map(|g| Self { g })
-            .map_err(|e| e.to_string())
-    }
-
-    fn id_of(id: GamepadId) -> u64 {
-        usize::from(id) as u64
-    }
+#[cfg(target_os = "linux")]
+mod evdev_backend {
+    pub use crate::hid_evdev::EvdevPads as Pads;
 }
 
-impl PadSource for GilrsPads {
-    fn pump(&mut self) {
-        // Draining applies each event to the cached state.
-        while self.g.next_event().is_some() {}
+/// Open the input layer this platform has.
+///
+/// # Errors
+/// The reason it could not be opened (no backend on this platform, or the backend failed
+/// to start). The caller reports it as `no_source`.
+pub fn open() -> Result<Box<dyn PadSource>, String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        gilrs_backend::Pads::open().map(|p| Box::new(p) as Box<dyn PadSource>)
     }
-
-    fn devices(&self) -> Vec<Device> {
-        let mut out: Vec<Device> = self
-            .g
-            .gamepads()
-            .filter(|(_, gp)| gp.is_connected())
-            .map(|(id, gp)| Device {
-                id: Self::id_of(id),
-                name: gp.name().to_string(),
-                uuid: uuid_hex(gp.uuid()),
-            })
-            .collect();
-        out.sort_by_key(|d| d.id);
-        out
+    #[cfg(target_os = "linux")]
+    {
+        evdev_backend::Pads::open().map(|p| Box::new(p) as Box<dyn PadSource>)
     }
-
-    fn read(&self, id: u64) -> Option<RawState> {
-        let (_, gp) = self
-            .g
-            .gamepads()
-            .find(|(gid, gp)| Self::id_of(*gid) == id && gp.is_connected())?;
-        let state = gp.state();
-        let mut raw = RawState::default();
-        let (mut hat_x, mut hat_y) = (None, None);
-        for (code, data) in state.axes() {
-            match gp.axis_or_btn_name(code) {
-                // A mapped device reports its hat as the two d-pad axes: fold them into
-                // one hat. An unmapped device's hat stays among the axes.
-                Some(AxisOrBtn::Axis(Axis::DPadX)) => hat_x = Some(data.value()),
-                Some(AxisOrBtn::Axis(Axis::DPadY)) => hat_y = Some(data.value()),
-                _ => raw.axes.push((code.into_u32(), data.value())),
-            }
-        }
-        if hat_x.is_some() || hat_y.is_some() {
-            raw.hats.push((hat_x.unwrap_or(0.0), hat_y.unwrap_or(0.0)));
-        }
-        for (code, data) in state.buttons() {
-            raw.buttons.push((code.into_u32(), data.is_pressed()));
-        }
-        Some(raw)
-    }
-
-    fn provenance(&self) -> Provenance {
-        Provenance::Live
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(
+            "no joystick backend for this platform (Windows, macOS and Linux are supported)"
+                .to_string(),
+        )
     }
 }

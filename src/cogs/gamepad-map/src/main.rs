@@ -72,11 +72,19 @@ enum Command {
     Run(Config),
 }
 
-fn id_ok(s: &str) -> bool {
+/// The source-id rule shared by `gamepad-in`, `gamepad-map` and `virtual-pad-out`: 1 to 64
+/// characters of ASCII letters, digits, `.`, `_` and `-`. The id becomes the last segment of
+/// a bus topic, so `*`, `/` and whitespace are refused.
+fn valid_source(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 32
+        && s.len() <= 64
         && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A cogbus socket path: absolute, so it cannot depend on the working directory.
+fn valid_bus(s: &str) -> bool {
+    s.starts_with('/') && s.len() <= 4096
 }
 
 fn parse_args(args: &[String], bus_env: Option<String>) -> Result<Command, String> {
@@ -86,7 +94,19 @@ fn parse_args(args: &[String], bus_env: Option<String>) -> Result<Command, Strin
         rate_hz: 50,
         profile: None,
         profiles_dir: None,
-        bus: bus_env.filter(|s| !s.is_empty()),
+        bus: bus_env
+            .filter(|s| !s.is_empty())
+            .map(|v| {
+                // The bus exists on Unix only; elsewhere the variable is not ours to judge.
+                if !cfg!(unix) || valid_bus(&v) {
+                    Ok(v)
+                } else {
+                    Err(format!(
+                        "WEFTOS_COGBUS must be an absolute socket path, got {v:?}"
+                    ))
+                }
+            })
+            .transpose()?,
         name: "gamepad0".to_string(),
         source: None,
     };
@@ -119,18 +139,29 @@ fn parse_args(args: &[String], bus_env: Option<String>) -> Result<Command, Strin
             }
             "--profile" => c.profile = Some(value("--profile")?),
             "--profiles-dir" => c.profiles_dir = Some(PathBuf::from(value("--profiles-dir")?)),
-            "--bus" => c.bus = Some(value("--bus")?),
+            "--bus" => {
+                let v = value("--bus")?;
+                // Empty keeps its old meaning: no bus.
+                if cfg!(unix) && !v.is_empty() && !valid_bus(&v) {
+                    return Err(format!("--bus must be an absolute socket path, got {v:?}"));
+                }
+                c.bus = Some(v).filter(|s| !s.is_empty());
+            }
             "--name" => {
                 let v = value("--name")?;
-                if !id_ok(&v) {
-                    return Err("--name must be 1 to 32 characters of a-z 0-9 - _".into());
+                if !valid_source(&v) {
+                    return Err(format!(
+                        "--name must be 1 to 64 characters of letters, digits, '.', '_' or '-', got {v:?}"
+                    ));
                 }
                 c.name = v;
             }
             "--source" => {
                 let v = value("--source")?;
-                if !id_ok(&v) {
-                    return Err("--source must be 1 to 32 characters of a-z 0-9 - _".into());
+                if !valid_source(&v) {
+                    return Err(format!(
+                        "--source must be 1 to 64 characters of letters, digits, '.', '_' or '-', got {v:?}"
+                    ));
                 }
                 c.source = Some(v);
             }
@@ -276,10 +307,19 @@ fn run(cfg: Config) -> ExitCode {
             Outcome::Skipped(s) => {
                 // Counted in the stats either way; only the first few are worth a line.
                 let always = matches!(s, Skip::Profile(_));
+                // Another cog's message on a shared pipe: counted, never logged, and it
+                // does not use up the log budget of the skips that are worth a line.
+                if matches!(s, Skip::Foreign(_)) {
+                    continue;
+                }
                 if always || logged < MAX_LOGGED_SKIPS {
                     logged += 1;
                     match s {
                         Skip::Malformed(w) => eprintln!("[gamepad-map] skipped input: {w}"),
+                        Skip::Foreign(_) => unreachable!("skipped above"),
+                        Skip::NoReading(h) => {
+                            eprintln!("[gamepad-map] dropped a frame with health {h:?}");
+                        }
                         Skip::Unmappable(e) => eprintln!("[gamepad-map] skipped frame: {e}"),
                         Skip::Profile(e) => eprintln!("[gamepad-map] profile refused: {e}"),
                     }
@@ -346,10 +386,47 @@ mod tests {
             &["--rate-hz", "5000"],
             &["--name", "Bad Name"],
             &["--source", ""],
+            &["--source", "*"],
+            &["--source", "a/b"],
+            &["--name", "*"],
             &["--profile"],
         ] {
             assert!(parse_args(&args(a), None).is_err(), "{a:?}");
         }
+    }
+
+    /// The same source-id rule as gamepad-in and virtual-pad-out; keep the three tables equal.
+    #[test]
+    fn source_id_rule_is_the_one_all_three_cogs_share() {
+        for ok in ["default", "pad.1", "Radio_T8L-2", "a", &"a".repeat(64)] {
+            assert!(valid_source(ok), "{ok}");
+            assert!(parse_args(&args(&["--source", ok]), None).is_ok(), "{ok}");
+            assert!(parse_args(&args(&["--name", ok]), None).is_ok(), "{ok}");
+        }
+        for bad in ["", "*", "a/b", "a b", "é", "a:b", &"a".repeat(65)] {
+            assert!(!valid_source(bad), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bus_must_be_an_absolute_path_from_the_flag_or_the_environment() {
+        for bad in ["relative.sock", "./x", "sock", " /x"] {
+            assert!(
+                parse_args(&args(&["--bus", bad]), None).is_err(),
+                "--bus {bad}"
+            );
+            assert!(parse_args(&[], Some(bad.to_string())).is_err(), "env {bad}");
+        }
+        let Ok(Command::Run(c)) = parse_args(&args(&["--bus", "/run/weftos/bus.sock"]), None)
+        else {
+            panic!("parse")
+        };
+        assert_eq!(c.bus.as_deref(), Some("/run/weftos/bus.sock"));
+        let Ok(Command::Run(c)) = parse_args(&args(&["--bus", ""]), Some("/x".into())) else {
+            panic!("parse")
+        };
+        assert_eq!(c.bus, None, "an empty --bus still means no bus");
     }
 
     #[test]

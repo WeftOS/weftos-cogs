@@ -1,5 +1,6 @@
-//! cog-gamepad-in: read any HID joystick or gamepad through gilrs and publish
-//! `gamepad.frame.v1`. ADR-190. A thin binary over the `cog_gamepad_in` library.
+//! cog-gamepad-in: read any HID joystick or gamepad (gilrs on Windows and macOS, evdev on
+//! Linux) and publish `gamepad.frame.v1`. ADR-190. A thin binary over the `cog_gamepad_in`
+//! library.
 //!
 //! Usage: cog-gamepad-in [--once] [--list] [--device NAME_OR_UUID] [--rate HZ]
 //!                       [--source ID] [--bus SOCKET] [--simulate]
@@ -18,12 +19,11 @@ mod native {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    use cog_gamepad_in::clock::wall_ns;
-    use cog_gamepad_in::frame::{Frame, Throttle};
+    use cog_gamepad_in::clock::{wall_ns, Mono};
+    use cog_gamepad_in::frame::{Frame, Throttle, IDLE_HEARTBEAT_NS, LIVE_HEARTBEAT_NS};
     use cog_gamepad_in::pad::{poll_frame, PadSource, Unavailable};
     use cog_gamepad_in::{args, hid, link, report, sim};
 
-    const HEARTBEAT_NS: u64 = 1_000_000_000;
     /// How long `--once` and `--list` pump events so devices and their first state arrive.
     const SETTLE: Duration = Duration::from_millis(300);
 
@@ -31,8 +31,8 @@ mod native {
         if simulate {
             return Box::new(sim::Simulator::new());
         }
-        match hid::GilrsPads::open() {
-            Ok(p) => Box::new(p),
+        match hid::open() {
+            Ok(p) => p,
             Err(e) => Box::new(Unavailable(e)),
         }
     }
@@ -78,16 +78,30 @@ mod native {
             return emit_frame(&f);
         }
         let tick = Duration::from_secs_f64(1.0 / f64::from(cfg.rate));
-        let mut throttle = Throttle::new(HEARTBEAT_NS);
+        let clock = Mono::start();
+        let mut throttle = Throttle::new(
+            LIVE_HEARTBEAT_NS,
+            IDLE_HEARTBEAT_NS,
+            u64::try_from(tick.as_nanos()).unwrap_or(u64::MAX),
+        );
         let mut seq = 0u64;
+        let mut next = Instant::now();
         loop {
             seq += 1;
             let f = poll_frame(&mut *src, filter, seq, wall_ns());
-            if throttle.should_emit(&f) {
+            if throttle.should_emit(&f, clock.now_ns()) {
                 emit_frame(&f)?;
                 link.publish(&f);
             }
-            std::thread::sleep(tick);
+            // Deadline scheduling: a slow poll shortens the next sleep instead of
+            // stretching the period.
+            next += tick;
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else {
+                next = now;
+            }
         }
     }
 

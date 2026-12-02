@@ -3,10 +3,10 @@ id = "gamepad-in"
 name = "Gamepad Input"
 version = "0.1.0"
 category = "developer"
-description = "Reads any HID joystick or gamepad (the RadioMaster T8L in USB joystick mode, a flight stick, a console pad) and publishes its axes (-1.0 to 1.0), buttons (true or false) and hat switches as gamepad.frame.v1 on input.gamepad.frame, one JSON line per change on stdout and on the cogbus where it exists. Natively it reads through gilrs; the wasm build reads the browser Gamepad API. Frames carry provenance live or simulated. With no device, or with the input layer unavailable, it reports no_device or no_source with null values and publishes nothing: it never fabricates input."
+description = "Reads any HID joystick or gamepad (the RadioMaster T8L in USB joystick mode, a flight stick, a console pad) and publishes its axes (-1.0 to 1.0), buttons (true or false) and hat switches as gamepad.frame.v1 on input.gamepad.frame, one JSON line per change, and at least one every 100 ms while a device is connected, on stdout and on the cogbus where it exists. It reads through gilrs on Windows and macOS and through evdev on Linux; the wasm build reads the browser Gamepad API. Frames carry provenance live or simulated. With no device, or with the input layer unavailable, it reports no_device or no_source with null values and publishes nothing: it never fabricates input."
 binary = "cog-gamepad-in-arm"
 hardware_requirement = ["pi-zero-2w", "v0-appliance"]
-# interfaces: src/hid.rs opens HID devices through gilrs, and the interface vocabulary has
+# interfaces: src/hid_gilrs.rs and src/hid_evdev.rs open HID devices (gilrs, evdev), and the interface vocabulary has
 # no hid entry (cog_lint KNOWN_INTERFACES), so the cog declares none. Not established: a
 # hid entry in the WeftOS kernel parser.
 interfaces = ["none"]
@@ -23,9 +23,9 @@ cli_arg = "--device"
 [config.rate]
 type = "integer"
 label = "Poll rate"
-description = "Polls per second. A frame is printed when the reading changes, and at least once a second"
+description = "Polls per second, 10 or more. A frame is printed when the reading changes, and at least every 100 ms while a device is connected, so a consumer can time out at 250 ms"
 default = 30
-min = 1
+min = 10
 max = 250
 unit = "hertz"
 cli_arg = "--rate"
@@ -66,7 +66,7 @@ advanced = true
 topic = "input.gamepad.frame"
 schema = "gamepad.frame.v1"
 class = "reading"
-rate = "on change, and at least once a second"
+rate = "on change, and at least every 100 ms while a device is connected"
 
 [console]
 allowed_commands = ["--help", "--once", "--once --simulate", "--list", "--list --simulate"]

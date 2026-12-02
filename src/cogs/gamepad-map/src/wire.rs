@@ -14,18 +14,48 @@ const MAX_AXES: usize = 64;
 const MAX_BUTTONS: usize = 256;
 const MAX_HATS: usize = 8;
 
+/// `null` and an absent key both read as the type's default (an empty list).
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// The `health` a frame must carry to be mapped. A frame with no `health` (hand-written or
+/// from an older sender) counts as ok.
+pub const HEALTH_OK: &str = "ok";
+
 /// One input frame. Fields the mapper does not use (such as `device`) are ignored.
+///
+/// A frame from `gamepad-in` can hold `null` for an axis that is not a number, and `null`
+/// for every value when it reports no device. Both parse; the mapper decides what a null
+/// means for each profile entry that reads it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Frame {
     /// Optional; when present it must be [`FRAME_SCHEMA`].
     #[serde(default)]
     pub schema: Option<String>,
-    /// Axis values in -1..1.
-    pub axes: Vec<f64>,
+    /// `gamepad-in`'s health: `ok`, `no_device`, `no_source` or `ambiguous`. Only `ok` (or
+    /// absent) frames are mapped.
     #[serde(default)]
-    pub buttons: Vec<bool>,
+    pub health: Option<String>,
+    /// Axis values in -1..1; `None` is an axis the device reported as not a number.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub axes: Vec<Option<f64>>,
+    /// The platform code of each entry of `axes`, same length and order, when the sender
+    /// says. A profile entry that names a code reads the entry carrying it.
+    #[serde(default)]
+    pub axis_codes: Option<Vec<u32>>,
+    /// Button states; `None` is a button whose state is unknown.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub buttons: Vec<Option<bool>>,
+    /// The platform code of each entry of `buttons`, as `axis_codes`.
+    #[serde(default)]
+    pub button_codes: Option<Vec<u32>>,
     /// Hats as `[x, y]`, each -1, 0 or 1; x is positive to the right and y positive up.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub hats: Vec<[i8; 2]>,
     pub t_ns: u64,
     /// Passed through to the mapped frame untouched; `null` when absent.
@@ -33,12 +63,17 @@ pub struct Frame {
     pub provenance: Value,
 }
 
+fn has_duplicates(codes: &[u32]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    !codes.iter().all(|c| seen.insert(*c))
+}
+
 impl Frame {
     /// Parse and check a frame.
     ///
     /// # Errors
-    /// A message naming what is wrong: shape, schema, non-finite axis, hat out of range or
-    /// too many inputs.
+    /// A message naming what is wrong: shape, schema, non-finite axis, hat out of range,
+    /// too many inputs, or a code list that does not match its values.
     pub fn from_value(v: Value) -> Result<Self, String> {
         let f: Self = serde_json::from_value(v).map_err(|e| e.to_string())?;
         if let Some(s) = &f.schema {
@@ -49,13 +84,42 @@ impl Frame {
         if f.axes.len() > MAX_AXES || f.buttons.len() > MAX_BUTTONS || f.hats.len() > MAX_HATS {
             return Err("too many axes, buttons or hats".to_string());
         }
-        if f.axes.iter().any(|a| !a.is_finite()) {
+        if f.axes.iter().flatten().any(|a| !a.is_finite()) {
             return Err("an axis value is not finite".to_string());
         }
         if f.hats.iter().flatten().any(|h| !(-1..=1).contains(h)) {
             return Err("a hat component is outside -1..1".to_string());
         }
+        for (what, codes, len) in [
+            ("axis_codes", &f.axis_codes, f.axes.len()),
+            ("button_codes", &f.button_codes, f.buttons.len()),
+        ] {
+            if let Some(c) = codes {
+                if c.len() != len {
+                    return Err(format!(
+                        "{what} has {} entries but the frame has {len} values",
+                        c.len()
+                    ));
+                }
+                if has_duplicates(c) {
+                    return Err(format!("{what} lists a code twice"));
+                }
+            }
+        }
         Ok(f)
+    }
+
+    /// Whether this frame carries a reading. A frame whose `health` is anything but `ok`
+    /// says the sender had no device or no input layer; its values are null and are never
+    /// mapped.
+    ///
+    /// # Errors
+    /// The `health` text that disqualified the frame.
+    pub fn reading(&self) -> Result<(), &str> {
+        match self.health.as_deref() {
+            None | Some(HEALTH_OK) => Ok(()),
+            Some(other) => Err(other),
+        }
     }
 }
 
@@ -144,20 +208,45 @@ impl ProfileMsg {
 pub enum Message {
     Frame(Frame),
     Profile(ProfileMsg),
+    /// A well-formed message of some other schema (`t8l.state.v1` and the like, which share
+    /// a pipe with the frames when `cog-t8l-link --channels` feeds this cog). Not an error
+    /// and not ours: skipped and counted apart from malformed lines. Holds the schema id.
+    Foreign(String),
 }
 
-/// Sort a JSON value into a frame or a profile message.
+/// A frame the way the radio cog and the bus carry it: `{"topic": ..., "schema":
+/// "gamepad.frame.v1", "source": ..., "body": {<frame>}}`. Returns the body; any other value
+/// is returned as it came.
+fn unwrap_frame_envelope(v: Value) -> Result<Value, String> {
+    if v.get("schema").and_then(Value::as_str) != Some(FRAME_SCHEMA) || v.get("body").is_none() {
+        return Ok(v);
+    }
+    match v {
+        Value::Object(mut m) => match m.remove("body") {
+            Some(b @ Value::Object(_)) => Ok(b),
+            _ => Err("a frame envelope's body is not an object".to_string()),
+        },
+        other => Ok(other),
+    }
+}
+
+/// Sort a JSON value into a frame, a profile message, or another schema's message.
 ///
-/// A value with no `schema` is taken as a frame when it has `axes`.
+/// A value with no `schema` is taken as a frame when it has `axes`. A frame inside an
+/// envelope (`body`) is unwrapped. A value with a string `schema` that is neither the frame
+/// nor the profile schema is [`Message::Foreign`].
 ///
 /// # Errors
-/// A message when the value is neither, or is one with a bad body.
+/// A message when the value is none of these, or is a frame or profile with a bad body.
 pub fn classify(v: Value) -> Result<Message, String> {
-    let schema = v.get("schema").and_then(Value::as_str).map(str::to_string);
-    match schema.as_deref() {
-        Some(FRAME_SCHEMA) => Frame::from_value(v).map(Message::Frame),
-        Some(profile::SCHEMA) => ProfileMsg::from_value(v).map(Message::Profile),
-        Some(other) => Err(format!("unknown schema {other:?}")),
+    let v = unwrap_frame_envelope(v)?;
+    match v.get("schema") {
+        Some(Value::String(s)) if s == FRAME_SCHEMA => Frame::from_value(v).map(Message::Frame),
+        Some(Value::String(s)) if s == profile::SCHEMA => {
+            ProfileMsg::from_value(v).map(Message::Profile)
+        }
+        Some(Value::String(other)) if v.is_object() => Ok(Message::Foreign(other.clone())),
+        Some(other) => Err(format!("schema is not a string: {other}")),
         None if v.get("axes").is_some() => Frame::from_value(v).map(Message::Frame),
         None => Err("neither a frame nor a profile message".to_string()),
     }
@@ -176,6 +265,8 @@ mod tests {
         let Message::Frame(f) = b else {
             panic!("not a frame")
         };
+        assert_eq!(f.axes, vec![Some(0.5)]);
+        assert_eq!(f.buttons, vec![Some(true)]);
         assert_eq!(f.hats, vec![[1, 0]]);
         assert_eq!(f.provenance, json!({"k": 1}));
     }
@@ -186,7 +277,8 @@ mod tests {
             json!({"axes": [0.5]}),
             json!({"axes": "x", "t_ns": 1}),
             json!({"axes": [0.5], "t_ns": -1}),
-            json!({"schema": "other.v1", "axes": [], "t_ns": 1}),
+            json!({"schema": 5, "axes": [], "t_ns": 1}),
+            json!({"schema": FRAME_SCHEMA, "body": 5, "t_ns": 1}),
             json!({"axes": [0.0], "hats": [[2, 0]], "t_ns": 1}),
             json!({"axes": vec![0.0; 65], "t_ns": 1}),
             json!({"hello": 1}),
@@ -194,6 +286,44 @@ mod tests {
             json!([]),
         ] {
             assert!(classify(v.clone()).is_err(), "{v}");
+        }
+    }
+
+    #[test]
+    fn null_axes_and_buttons_parse_and_a_no_device_frame_parses_with_its_health() {
+        let f = Frame::from_value(json!({
+            "schema": FRAME_SCHEMA, "health": "ok", "axes": [0.5, null], "axis_codes": [0, 1],
+            "buttons": [true, null], "button_codes": [288, 289], "hats": [], "t_ns": 1
+        }))
+        .unwrap();
+        assert_eq!(f.axes, vec![Some(0.5), None]);
+        assert_eq!(f.buttons, vec![Some(true), None]);
+        assert!(f.reading().is_ok());
+
+        // What gamepad-in sends with nothing plugged in: every value null.
+        let none = Frame::from_value(json!({
+            "schema": FRAME_SCHEMA, "health": "no_device", "device": null, "axes": null,
+            "axis_codes": null, "buttons": null, "button_codes": null, "hats": null,
+            "t_ns": 2, "hint": "plug one in"
+        }))
+        .unwrap();
+        assert!(none.axes.is_empty() && none.buttons.is_empty() && none.hats.is_empty());
+        assert_eq!(none.reading(), Err("no_device"));
+        assert!(Frame::from_value(json!({"axes": [], "t_ns": 1}))
+            .unwrap()
+            .reading()
+            .is_ok());
+    }
+
+    #[test]
+    fn code_lists_must_match_their_values() {
+        for v in [
+            json!({"axes": [0.1, 0.2], "axis_codes": [0], "t_ns": 1}),
+            json!({"axes": [0.1, 0.2], "axis_codes": [4, 4], "t_ns": 1}),
+            json!({"axes": [], "buttons": [true], "button_codes": [], "t_ns": 1}),
+            json!({"axes": [], "buttons": [true, true], "button_codes": [7, 7], "t_ns": 1}),
+        ] {
+            assert!(Frame::from_value(v.clone()).is_err(), "{v}");
         }
     }
 

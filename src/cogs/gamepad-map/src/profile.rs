@@ -209,22 +209,102 @@ impl Default for Calibration {
     }
 }
 
+/// Which frame input an entry reads.
+///
+/// A device's axes and buttons are identified by the platform code `gamepad-in` reports in
+/// the frame's `axis_codes` and `button_codes`. A code names the same control however many
+/// other axes the device has reported so far, so it is how a profile should name an input.
+/// An index is the position in the frame's `axes` or `buttons` array and is only a
+/// fallback: it shifts if the sender lists a different set of elements, and it is the only
+/// way to read a frame that carries no code lists (the built-in standard profile, the
+/// simulator, hand-written frames).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// A platform code, looked up in the frame's `axis_codes` or `button_codes`.
+    Code(u32),
+    /// A position in the frame's `axes` or `buttons` array.
+    Index(usize),
+}
+
+/// Resolve the two optional TOML/JSON keys of one input (`source` as an index, `code`).
+fn pick(what: &str, index: Option<usize>, code: Option<u32>) -> Result<Option<Input>, String> {
+    match (index, code) {
+        (Some(_), Some(_)) => Err(format!(
+            "{what}: give either the index or the code, not both"
+        )),
+        (Some(i), None) => Ok(Some(Input::Index(i))),
+        (None, Some(c)) => Ok(Some(Input::Code(c))),
+        (None, None) => Ok(None),
+    }
+}
+
 /// How one output axis is derived from one source axis.
+///
+/// In TOML or JSON the source is `code = N` (preferred: the platform code from the frame's
+/// `axis_codes`) or `source = N` (fallback: an index into the frame's `axes`); exactly one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawAxisMap", into = "RawAxisMap")]
 pub struct AxisMap {
-    /// Index into the frame's `axes`.
-    pub source: usize,
-    #[serde(default)]
+    /// What the axis is read from.
+    pub input: Input,
     pub invert: bool,
     /// Fraction of the travel, 0 up to (not including) 1, treated as zero.
-    #[serde(default)]
     pub deadzone: f64,
     /// Response exponent applied to the magnitude; 1 is linear.
-    #[serde(default = "one")]
     pub curve: f64,
-    #[serde(default)]
     pub calibration: Calibration,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAxisMap {
+    /// Index into the frame's `axes` (fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<usize>,
+    /// Platform code from the frame's `axis_codes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<u32>,
+    #[serde(default)]
+    invert: bool,
+    #[serde(default)]
+    deadzone: f64,
+    #[serde(default = "one")]
+    curve: f64,
+    #[serde(default)]
+    calibration: Calibration,
+}
+
+impl TryFrom<RawAxisMap> for AxisMap {
+    type Error = String;
+
+    fn try_from(r: RawAxisMap) -> Result<Self, String> {
+        let input = pick("an axis map", r.source, r.code)?
+            .ok_or("an axis map needs `code` (preferred) or `source` (an index)")?;
+        Ok(Self {
+            input,
+            invert: r.invert,
+            deadzone: r.deadzone,
+            curve: r.curve,
+            calibration: r.calibration,
+        })
+    }
+}
+
+impl From<AxisMap> for RawAxisMap {
+    fn from(m: AxisMap) -> Self {
+        let (source, code) = match m.input {
+            Input::Index(i) => (Some(i), None),
+            Input::Code(c) => (None, Some(c)),
+        };
+        Self {
+            source,
+            code,
+            invert: m.invert,
+            deadzone: m.deadzone,
+            curve: m.curve,
+            calibration: m.calibration,
+        }
+    }
 }
 
 fn one() -> f64 {
@@ -232,11 +312,21 @@ fn one() -> f64 {
 }
 
 impl AxisMap {
-    /// A linear, uncalibrated map from `source`.
+    /// A linear, uncalibrated map from the axis at index `source` (the fallback addressing).
     #[must_use]
     pub fn from_source(source: usize) -> Self {
+        Self::from_input(Input::Index(source))
+    }
+
+    /// A linear, uncalibrated map from the axis with platform code `code`.
+    #[must_use]
+    pub fn from_code(code: u32) -> Self {
+        Self::from_input(Input::Code(code))
+    }
+
+    fn from_input(input: Input) -> Self {
         Self {
-            source,
+            input,
             invert: false,
             deadzone: 0.0,
             curve: 1.0,
@@ -266,11 +356,11 @@ pub struct Axes {
 /// What presses a mapped button.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ButtonSource {
-    /// A frame button by index.
-    Button(usize),
+    /// A frame button, by platform code or index.
+    Button(Input),
     /// A raw axis value above or below a threshold (switches on an RC radio).
     AxisThreshold {
-        axis: usize,
+        axis: Input,
         threshold: f64,
         when: When,
     },
@@ -290,10 +380,18 @@ pub struct ButtonMap {
 #[serde(deny_unknown_fields)]
 struct RawButtonMap {
     target: Button,
+    /// Frame button index (fallback).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     button: Option<usize>,
+    /// Frame button platform code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    button_code: Option<u32>,
+    /// Frame axis index (fallback), for an axis-threshold button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     axis: Option<usize>,
+    /// Frame axis platform code, for an axis-threshold button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    axis_code: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     threshold: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,26 +402,27 @@ struct RawButtonMap {
     direction: Option<HatDirection>,
 }
 
+const BUTTON_SOURCE_RULE: &str = "a button map needs exactly one of: button or button_code; axis or axis_code with threshold and when; hat with direction";
+
 impl TryFrom<RawButtonMap> for ButtonMap {
     type Error = String;
 
     fn try_from(r: RawButtonMap) -> Result<Self, String> {
-        let source = match r {
-            RawButtonMap { button: Some(b), axis: None, threshold: None, when: None, hat: None, direction: None, .. } => {
-                ButtonSource::Button(b)
+        let button = pick("a button map", r.button, r.button_code)?;
+        let axis = pick("a button map", r.axis, r.axis_code)?;
+        let source = match (button, axis, r.threshold, r.when, r.hat, r.direction) {
+            (Some(b), None, None, None, None, None) => ButtonSource::Button(b),
+            (None, Some(axis), Some(threshold), Some(when), None, None) => {
+                ButtonSource::AxisThreshold {
+                    axis,
+                    threshold,
+                    when,
+                }
             }
-            RawButtonMap { button: None, axis: Some(axis), threshold: Some(threshold), when: Some(when), hat: None, direction: None, .. } => {
-                ButtonSource::AxisThreshold { axis, threshold, when }
-            }
-            RawButtonMap { button: None, axis: None, threshold: None, when: None, hat: Some(hat), direction: Some(direction), .. } => {
+            (None, None, None, None, Some(hat), Some(direction)) => {
                 ButtonSource::Hat { hat, direction }
             }
-            _ => {
-                return Err(
-                    "a button map needs exactly one of: button; axis with threshold and when; hat with direction"
-                        .to_string(),
-                )
-            }
+            _ => return Err(BUTTON_SOURCE_RULE.to_string()),
         };
         Ok(Self {
             target: r.target,
@@ -337,20 +436,26 @@ impl From<ButtonMap> for RawButtonMap {
         let mut r = Self {
             target: m.target,
             button: None,
+            button_code: None,
             axis: None,
+            axis_code: None,
             threshold: None,
             when: None,
             hat: None,
             direction: None,
         };
         match m.source {
-            ButtonSource::Button(b) => r.button = Some(b),
+            ButtonSource::Button(Input::Index(b)) => r.button = Some(b),
+            ButtonSource::Button(Input::Code(c)) => r.button_code = Some(c),
             ButtonSource::AxisThreshold {
                 axis,
                 threshold,
                 when,
             } => {
-                r.axis = Some(axis);
+                match axis {
+                    Input::Index(a) => r.axis = Some(a),
+                    Input::Code(c) => r.axis_code = Some(c),
+                }
                 r.threshold = Some(threshold);
                 r.when = Some(when);
             }
@@ -398,6 +503,28 @@ fn check_index(what: &str, i: usize) -> Result<(), ProfileError> {
     Ok(())
 }
 
+/// An index is range-checked; a code is any platform code and has no range to check.
+fn check_input(what: &str, input: Input) -> Result<(), ProfileError> {
+    match input {
+        Input::Index(i) => check_index(what, i),
+        Input::Code(_) => Ok(()),
+    }
+}
+
+/// True for a path that names one place whatever the working directory: a Unix absolute
+/// path (`/usr/bin/x`), a Windows drive path (`C:\x` or `C:/x`) or a UNC path (`\\host\x`).
+/// Checked on the text, not with `Path::is_absolute`, so a profile means the same on every
+/// host it is stored on.
+fn is_absolute_program(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with('/')
+        || p.starts_with("\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
+}
+
 fn check_text(what: &str, s: &str) -> Result<(), ProfileError> {
     if s.len() > MAX_TEXT {
         return Err(invalid(format!("{what} is longer than {MAX_TEXT} bytes")));
@@ -410,7 +537,7 @@ fn check_text(what: &str, s: &str) -> Result<(), ProfileError> {
 
 impl AxisMap {
     fn validate(&self, name: &str) -> Result<(), ProfileError> {
-        check_index(&format!("axes.{name}.source"), self.source)?;
+        check_input(&format!("axes.{name}.source"), self.input)?;
         if !(self.deadzone.is_finite() && (0.0..1.0).contains(&self.deadzone)) {
             return Err(invalid(format!(
                 "axes.{name}.deadzone must be in 0..1, got {}",
@@ -458,6 +585,12 @@ impl Profile {
                 return Err(invalid("launch.program is empty"));
             }
             check_text("launch.program", &l.program)?;
+            if !is_absolute_program(&l.program) {
+                return Err(invalid(format!(
+                    "launch.program must be an absolute path, got {:?}",
+                    l.program
+                )));
+            }
             if l.args.len() > MAX_ARGS {
                 return Err(invalid(format!(
                     "launch.args has more than {MAX_ARGS} entries"
@@ -485,11 +618,11 @@ impl Profile {
         }
         for b in &self.buttons {
             match b.source {
-                ButtonSource::Button(i) => check_index("buttons.button", i)?,
+                ButtonSource::Button(i) => check_input("buttons.button", i)?,
                 ButtonSource::AxisThreshold {
                     axis, threshold, ..
                 } => {
-                    check_index("buttons.axis", axis)?;
+                    check_input("buttons.axis", axis)?;
                     if !(threshold.is_finite() && (-1.0..=1.0).contains(&threshold)) {
                         return Err(invalid(format!(
                             "buttons.threshold must be in -1..1, got {threshold}"
@@ -534,7 +667,8 @@ impl Profile {
 
     /// The built-in profile used until one is selected: sticks on axes 0 to 3, triggers on
     /// axes 4 and 5 (raw -1..1, as SDL reports them), the face buttons on buttons 0 to 9
-    /// and hat 0 as the d-pad.
+    /// and hat 0 as the d-pad. It reads by index, the fallback addressing, because it
+    /// cannot know the codes of the device it will meet.
     #[must_use]
     pub fn standard() -> Self {
         let mut buttons: Vec<ButtonMap> = [
@@ -553,7 +687,7 @@ impl Profile {
         .enumerate()
         .map(|(i, target)| ButtonMap {
             target,
-            source: ButtonSource::Button(i),
+            source: ButtonSource::Button(Input::Index(i)),
         })
         .collect();
         for (target, direction) in [
@@ -650,6 +784,11 @@ mod tests {
             "[axes.lx]\nsource = 300",
             "[axes.lx]\nsource = 0\n[axes.lx.calibration]\nmin = 0.0\ncenter = 0.0\nmax = 1.0",
             "[launch]\nprogram = \"  \"",
+            "[launch]\nprogram = \"sim.exe\"",
+            "[launch]\nprogram = \"./sim\"",
+            "[launch]\nprogram = \"..\\\\sim.exe\"",
+            "[launch]\nprogram = \"C:sim.exe\"",
+            "[launch]\nprogram = \"~/sim\"",
             "schema = \"other.v1\"",
             "[[buttons]]\ntarget = \"A\"\naxis = 0\nthreshold = 2.0\nwhen = \"above\"",
         ] {
@@ -659,8 +798,60 @@ mod tests {
     }
 
     #[test]
+    fn an_absolute_launch_program_is_accepted_on_any_host() {
+        for program in [
+            "/usr/bin/sim",
+            "C:/Sims/sim.exe",
+            "C:\\Sims\\sim.exe",
+            "d:/x",
+            "\\\\server\\share\\sim.exe",
+        ] {
+            let text = format!("[launch]\nprogram = '{program}'");
+            assert!(Profile::from_toml(&text).is_ok(), "{program}");
+        }
+    }
+
+    #[test]
+    fn an_axis_source_is_a_code_or_an_index_and_exactly_one() {
+        let by_code = Profile::from_toml("[axes.lx]\ncode = 304").unwrap();
+        assert_eq!(by_code.axes.lx.unwrap().input, Input::Code(304));
+        let by_index = Profile::from_toml("[axes.lx]\nsource = 2").unwrap();
+        assert_eq!(by_index.axes.lx.unwrap().input, Input::Index(2));
+        for text in [
+            "[axes.lx]\nsource = 2\ncode = 304",
+            "[axes.lx]\ninvert = true",
+            "[axes.lx]\ncode = -1",
+        ] {
+            assert!(
+                matches!(Profile::from_toml(text), Err(ProfileError::Parse(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn code_sources_survive_a_toml_round_trip() {
+        let text = "[axes.rx]\ncode = 3\n[[buttons]]\ntarget = \"A\"\nbutton_code = 288\n[[buttons]]\ntarget = \"B\"\naxis_code = 5\nthreshold = 0.5\nwhen = \"above\"\n[[buttons]]\ntarget = \"X\"\nbutton = 4\n";
+        let p = Profile::from_toml(text).unwrap();
+        assert_eq!(p.buttons[0].source, ButtonSource::Button(Input::Code(288)));
+        assert!(matches!(
+            p.buttons[1].source,
+            ButtonSource::AxisThreshold {
+                axis: Input::Code(5),
+                ..
+            }
+        ));
+        assert_eq!(p.buttons[2].source, ButtonSource::Button(Input::Index(4)));
+        let again = Profile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(again, p);
+    }
+
+    #[test]
     fn ambiguous_button_sources_are_refused() {
         for text in [
+            "[[buttons]]\ntarget = \"A\"\nbutton = 0\nbutton_code = 288",
+            "[[buttons]]\ntarget = \"A\"\naxis = 0\naxis_code = 1\nthreshold = 0.5\nwhen = \"above\"",
+            "[[buttons]]\ntarget = \"A\"\nbutton_code = 288\nhat = 0\ndirection = \"up\"",
             "[[buttons]]\ntarget = \"A\"",
             "[[buttons]]\ntarget = \"A\"\nbutton = 0\nhat = 0\ndirection = \"up\"",
             "[[buttons]]\ntarget = \"A\"\naxis = 0\nthreshold = 0.5",

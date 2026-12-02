@@ -7,10 +7,16 @@ use cog_virtual_pad_out::report::Mapped;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+/// The one topic this cog listens on. `source` is a validated source id, never a wildcard,
+/// so only that source can keep the pad alive.
+pub fn topic(source: &str) -> String {
+    format!("input.gamepad.mapped/{source}")
+}
+
 pub fn spawn(path: String, source: String, tx: Sender<Event>) {
     std::thread::spawn(move || {
         let token = std::env::var("WEFTOS_COGBUS_TOKEN").unwrap_or_default();
-        let topic = format!("input.gamepad.mapped/{source}");
+        let topic = topic(&source);
         loop {
             let session = bus::Bus::connect(&path, &token).and_then(|b| {
                 b.subscribe(&topic, "gamepad.mapped.v1")?;
@@ -38,4 +44,15 @@ pub fn spawn(path: String, source: String, tx: Sender<Event>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::topic;
+
+    #[test]
+    fn the_topic_names_exactly_one_source() {
+        assert_eq!(topic("gamepad0"), "input.gamepad.mapped/gamepad0");
+        assert!(!topic("gamepad0").contains('*'));
+    }
 }

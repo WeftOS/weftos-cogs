@@ -39,8 +39,8 @@ advanced = true
 [config.source]
 type = "string"
 label = "Bus source"
-description = "Source of the input.gamepad.mapped topic to read from the cogbus (Unix only); * reads every source"
-default = "*"
+description = "Source of the input.gamepad.mapped topic to read from the cogbus (Unix only): exactly one source, 1 to 64 letters, digits, dot, underscore or hyphen. No wildcard, so no other source can keep the pad alive. gamepad-map publishes as gamepad0 unless told otherwise"
+default = "gamepad0"
 cli_arg = "--source"
 advanced = true
 

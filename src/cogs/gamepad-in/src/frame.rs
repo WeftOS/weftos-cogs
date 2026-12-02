@@ -157,35 +157,60 @@ pub fn uuid_hex(bytes: [u8; 16]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Decides which frames to print: one whenever the reading changes, and a heartbeat at
-/// least every `heartbeat_ns` so a quiet stick is told apart from a dead cog.
+/// How long a connected device may go without a frame: the stream's heartbeat. Consumers
+/// (`virtual-pad-out` neutralises the pad after 250 ms) rely on `gamepad.frame.v1` being a
+/// stream at 10 Hz or faster while a device is connected.
+pub const LIVE_HEARTBEAT_NS: u64 = 100_000_000;
+
+/// How long a no-reading report (no device, no source, ambiguous) may repeat unchanged
+/// before it is printed again. Nothing consumes these as a stream, so they are sparse.
+pub const IDLE_HEARTBEAT_NS: u64 = 1_000_000_000;
+
+/// Decides which frames to print: one whenever the reading changes, and a heartbeat so a
+/// quiet stick is told apart from a dead cog and a consumer's stall timer keeps running.
+///
+/// Time is the caller's monotonic clock (`now_ns`), never the frame's wall-clock `t_ns`,
+/// so a clock step cannot starve or flood the heartbeat.
 #[derive(Debug)]
 pub struct Throttle {
-    heartbeat_ns: u64,
+    live_ns: u64,
+    idle_ns: u64,
+    tick_ns: u64,
     last: Option<Frame>,
     last_emit_ns: u64,
 }
 
 impl Throttle {
-    pub fn new(heartbeat_ns: u64) -> Self {
+    /// `live_ns` is the longest gap between frames while a device is connected, `idle_ns`
+    /// the repeat interval of an unchanged no-reading report, and `tick_ns` the polling
+    /// period. A heartbeat is due as soon as waiting one more tick would exceed `live_ns`,
+    /// so a poll that wakes late cannot stretch the gap past it.
+    pub fn new(live_ns: u64, idle_ns: u64, tick_ns: u64) -> Self {
         Self {
-            heartbeat_ns,
+            live_ns,
+            idle_ns,
+            tick_ns,
             last: None,
             last_emit_ns: 0,
         }
     }
 
-    pub fn should_emit(&mut self, f: &Frame) -> bool {
+    /// True when `f`, polled at monotonic time `now_ns`, should be printed.
+    pub fn should_emit(&mut self, f: &Frame, now_ns: u64) -> bool {
         let due = match &self.last {
             None => true,
             Some(prev) => {
-                !prev.same_reading(f)
-                    || f.t_ns.saturating_sub(self.last_emit_ns) >= self.heartbeat_ns
+                let limit = if f.device.is_some() {
+                    self.live_ns.saturating_sub(self.tick_ns)
+                } else {
+                    self.idle_ns
+                };
+                !prev.same_reading(f) || now_ns.saturating_sub(self.last_emit_ns) >= limit
             }
         };
         if due {
             self.last = Some(f.clone());
-            self.last_emit_ns = f.t_ns;
+            self.last_emit_ns = now_ns;
         }
         due
     }
@@ -328,28 +353,97 @@ mod tests {
         assert!(!a.same_reading(&c));
     }
 
+    fn quiet(seq: u64, t_ns: u64) -> Frame {
+        let raw = RawState {
+            axes: vec![(0, 0.0)],
+            ..RawState::default()
+        };
+        build_frame(&dev(), &raw, seq, t_ns, Provenance::Live)
+    }
+
     #[test]
     fn throttle_emits_on_change_and_on_heartbeat_only() {
         let raw = RawState {
             axes: vec![(0, 0.0)],
             ..RawState::default()
         };
-        let mut t = Throttle::new(1_000);
+        let mut t = Throttle::new(1_000, 10_000, 0);
         let f = |seq, t_ns, raw: &RawState| build_frame(&dev(), raw, seq, t_ns, Provenance::Live);
-        assert!(t.should_emit(&f(1, 0, &raw)), "first frame is always due");
         assert!(
-            !t.should_emit(&f(2, 500, &raw)),
+            t.should_emit(&f(1, 0, &raw), 0),
+            "first frame is always due"
+        );
+        assert!(
+            !t.should_emit(&f(2, 0, &raw), 500),
             "unchanged and not yet due"
         );
-        assert!(t.should_emit(&f(3, 1_000, &raw)), "heartbeat is due");
-        assert!(!t.should_emit(&f(4, 1_500, &raw)));
+        assert!(t.should_emit(&f(3, 0, &raw), 1_000), "heartbeat is due");
+        assert!(!t.should_emit(&f(4, 0, &raw), 1_500));
         let moved = RawState {
             axes: vec![(0, 0.5)],
             ..RawState::default()
         };
         assert!(
-            t.should_emit(&f(5, 1_600, &moved)),
+            t.should_emit(&f(5, 0, &moved), 1_600),
             "a change is due at once"
         );
+    }
+
+    /// A held switch must be re-sent often enough that a 250 ms consumer timeout never
+    /// fires: with nothing changing, no gap between frames may exceed the heartbeat, at
+    /// any poll rate the cog accepts (10 Hz and up).
+    #[test]
+    fn unchanged_reading_is_resent_within_the_live_heartbeat_at_every_rate() {
+        for rate in [10u64, 11, 15, 30, 60, 250] {
+            let tick = 1_000_000_000 / rate;
+            let mut t = Throttle::new(LIVE_HEARTBEAT_NS, IDLE_HEARTBEAT_NS, tick);
+            let mut last = None;
+            let mut worst = 0;
+            for i in 0..2_000u64 {
+                let now = i * tick;
+                if t.should_emit(&quiet(i, 0), now) {
+                    if let Some(l) = last {
+                        worst = worst.max(now - l);
+                    }
+                    last = Some(now);
+                }
+            }
+            assert!(last.is_some());
+            // Literal bound, not the constant under test: the contract is 100 ms.
+            assert!(
+                worst <= 100_000_000,
+                "rate {rate} Hz: longest gap {worst} ns exceeds the 100 ms contract"
+            );
+        }
+    }
+
+    #[test]
+    fn heartbeat_follows_the_monotonic_clock_not_the_frame_wall_clock() {
+        let mut t = Throttle::new(LIVE_HEARTBEAT_NS, IDLE_HEARTBEAT_NS, 33_000_000);
+        assert!(t.should_emit(&quiet(1, 5_000_000_000_000), 0));
+        // The wall clock steps back an hour: the heartbeat must still fire on schedule.
+        let mut due_at = None;
+        for step in 1..10u64 {
+            let now = step * 33_000_000;
+            if t.should_emit(&quiet(step + 1, 1_000), now) {
+                due_at = Some(now);
+                break;
+            }
+        }
+        let due_at = due_at.expect("a heartbeat inside 300 ms despite the clock step");
+        assert!(due_at <= 100_000_000, "{due_at}");
+        // And a wall clock that leaps forward does not make an unchanged frame due early.
+        let mut t = Throttle::new(LIVE_HEARTBEAT_NS, IDLE_HEARTBEAT_NS, 10_000_000);
+        assert!(t.should_emit(&quiet(1, 0), 0));
+        assert!(!t.should_emit(&quiet(2, 9_000_000_000_000), 10_000_000));
+    }
+
+    #[test]
+    fn no_reading_reports_repeat_slowly() {
+        let mut t = Throttle::new(LIVE_HEARTBEAT_NS, IDLE_HEARTBEAT_NS, 33_000_000);
+        let none = |seq| null_frame(Health::NoDevice, "none".into(), seq, 0, Provenance::Live);
+        assert!(t.should_emit(&none(1), 0));
+        assert!(!t.should_emit(&none(2), 500_000_000));
+        assert!(t.should_emit(&none(3), IDLE_HEARTBEAT_NS));
     }
 }

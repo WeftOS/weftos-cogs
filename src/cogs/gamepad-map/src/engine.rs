@@ -21,6 +21,12 @@ pub struct Stats {
     pub oversized: u64,
     /// Frames the active profile could not be applied to.
     pub unmappable: u64,
+    /// Well-formed messages of another schema (for example `t8l.state.v1` from a radio cog
+    /// that shares the pipe): skipped, and not an error.
+    pub foreign: u64,
+    /// Frames whose `health` was not `ok` (no device, no input layer, ambiguous device):
+    /// dropped on purpose, never mapped.
+    pub no_reading: u64,
     pub profile_switches: u64,
     pub profile_errors: u64,
 }
@@ -29,6 +35,10 @@ pub struct Stats {
 #[derive(Debug)]
 pub enum Skip {
     Malformed(String),
+    /// The sender reported no reading; the text is its `health`.
+    NoReading(String),
+    /// A well-formed message of a schema this cog does not read; the text is the schema id.
+    Foreign(String),
     Unmappable(MapError),
     Profile(ProfileError),
 }
@@ -118,6 +128,14 @@ impl<S: ProfileStorage> Engine<S> {
     pub fn handle_value(&mut self, v: Value) -> Outcome {
         match classify(v) {
             Err(e) => self.malformed(e),
+            Ok(Message::Foreign(schema)) => {
+                self.stats.foreign += 1;
+                Outcome::Skipped(Skip::Foreign(schema))
+            }
+            Ok(Message::Frame(f)) if f.reading().is_err() => {
+                self.stats.no_reading += 1;
+                Outcome::Skipped(Skip::NoReading(f.health.unwrap_or_default()))
+            }
             Ok(Message::Frame(f)) => match map_frame(&self.profile, &self.name, &f) {
                 Ok(m) => {
                     self.stats.mapped += 1;
@@ -207,6 +225,67 @@ mod tests {
             (e.stats().unmappable, e.stats().malformed, e.stats().mapped),
             (1, 0, 0)
         );
+    }
+
+    #[test]
+    fn frames_that_say_they_have_no_reading_are_dropped_and_counted_not_mapped() {
+        let mut e = engine();
+        for health in ["no_device", "no_source", "ambiguous", "surprise"] {
+            let line = format!(
+                r#"{{"schema":"gamepad.frame.v1","health":"{health}","axes":null,"buttons":null,"hats":null,"t_ns":1}}"#
+            );
+            match e.handle_line(line.as_bytes()) {
+                Outcome::Skipped(Skip::NoReading(h)) => assert_eq!(h, health),
+                other => panic!("{health}: {other:?}"),
+            }
+        }
+        // Even a not-ok frame that carries values is not mapped: the health decides.
+        let with_values = br#"{"health":"no_device","axes":[1,1,1,1,1,1],"buttons":[true,true,true,true,true,true,true,true,true,true],"hats":[[0,0]],"t_ns":2}"#;
+        assert!(matches!(
+            e.handle_line(with_values),
+            Outcome::Skipped(Skip::NoReading(_))
+        ));
+        assert_eq!(
+            (e.stats().no_reading, e.stats().mapped, e.stats().malformed),
+            (5, 0, 0)
+        );
+        // An ok frame still maps afterwards.
+        assert!(matches!(e.handle_line(GOOD.as_bytes()), Outcome::Mapped(_)));
+    }
+
+    /// `cog-t8l-link --channels | cog-gamepad-map`: the radio cog prints its own state and
+    /// event envelopes on the same stdout as its frame envelopes.
+    #[test]
+    fn other_schemas_are_skipped_and_counted_apart_from_malformed_lines() {
+        let mut e = engine();
+        let state = br#"{"topic":"radio.t8l.state","schema":"t8l.state.v1","source":"t8l0","t_ms":5,"body":{"connected":true,"simulated":true}}"#;
+        let event = br#"{"topic":"radio.t8l.event","schema":"t8l.event.v1","source":"t8l0","t_ms":6,"body":{"cmd":"startup","status":"ok"}}"#;
+        // Even one that happens to carry an `axes` key is another schema's message.
+        let other_axes = br#"{"schema":"something.else.v1","axes":[1],"t_ns":1}"#;
+        for line in [&state[..], event, other_axes] {
+            match e.handle_line(line) {
+                Outcome::Skipped(Skip::Foreign(s)) => assert!(s.ends_with(".v1"), "{s}"),
+                other => panic!("{}: {other:?}", String::from_utf8_lossy(line)),
+            }
+        }
+        assert_eq!((e.stats().foreign, e.stats().malformed), (3, 0));
+        // A schema that is not a string is not a well-formed envelope.
+        assert!(matches!(
+            e.handle_line(br#"{"schema":7,"axes":[]}"#),
+            Outcome::Skipped(Skip::Malformed(_))
+        ));
+        assert_eq!((e.stats().foreign, e.stats().malformed), (3, 1));
+    }
+
+    #[test]
+    fn a_null_axis_does_not_silence_the_frame() {
+        let mut e = engine();
+        let line = br#"{"health":"ok","axes":[null,-0.5,0,0,-1,-1],"buttons":[true,false,false,false,false,false,false,false,false,false],"hats":[[0,0]],"t_ns":9}"#;
+        let Outcome::Mapped(m) = e.handle_line(line) else {
+            panic!("one null axis must not drop the frame")
+        };
+        assert_eq!((m.lx, m.ly), (0.0, -0.5));
+        assert_eq!(m.buttons, 0x1000);
     }
 
     #[test]

@@ -6,13 +6,29 @@ Profiles live in `<user config dir>/weftos/gamepad-profiles/<name>.toml`. The us
 
 The name is the file name without `.toml`. It may contain letters, digits, `-`, `_`, spaces and inner dots. Anything that could escape the directory is refused: path separators, `..`, a leading dot, and Windows device names.
 
+## Reading an input: by code, or by position
+
+`gamepad-in` sends every axis and button with its platform code in the frame's `axis_codes` and `button_codes`. A profile should name an input by that **code**: it is the same control however many other axes the controller has reported so far. Run `cog-gamepad-in --once` to see the codes of your controller.
+
+The fallback is a **position**, the index into the frame's `axes` or `buttons` array. It is only as stable as the list the sender builds, so it can point at a different control if the sender lists a different set of elements. Use it for a sender that sends no codes (hand-written or simulated frames), and note that the built-in standard profile reads by position for that reason.
+
+| Entry | By code (preferred) | By position (fallback) |
+|---|---|---|
+| axis map | `code = 3` | `source = 0` |
+| button map | `button_code = 289` | `button = 0` |
+| axis-threshold button | `axis_code = 5` | `axis = 5` |
+
+Give exactly one. A profile that reads a code the frame does not have, or reads a code from a frame that lists no codes, refuses that frame (it is never matched by position instead). A hat is always read by position: the controller reports no code for it.
+
+A `null` value in a frame (an axis the controller reported as not a number, or a button of unknown state) reads as neutral for the entries that use it, and for no others: a stick centres, a trigger and a button release. A frame whose `health` is not `ok` (no controller, no input layer) is dropped and counted as `no_reading`.
+
 ## Axes
 
 Six outputs can be mapped: `lx`, `ly`, `rx`, `ry` (sticks, -1 to 1) and `lt`, `rt` (triggers, 0 to 1). An output you leave out is 0.
 
 ```toml
 [axes.rx]
-source = 0          # index into the frame's axes
+code = 3            # the platform code of the axis (or: source = 0, an index into the frame's axes)
 invert = false
 deadzone = 0.03     # fraction of travel treated as zero, 0 up to but not including 1
 curve = 1.4         # 1 is linear; above 1 softens the centre
@@ -31,11 +47,11 @@ Each `[[buttons]]` entry presses one XInput button. Several entries for the same
 ```toml
 [[buttons]]
 target = "A"        # A B X Y START BACK LEFT_THUMB RIGHT_THUMB LEFT_SHOULDER RIGHT_SHOULDER GUIDE DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT
-button = 0          # a frame button index
+button_code = 289   # a frame button by code (or: button = 0, an index)
 
 [[buttons]]
 target = "B"
-axis = 5            # a switch channel on an RC radio
+axis_code = 5       # a switch channel on an RC radio (or: axis = 5, an index)
 threshold = 0.5     # the raw axis value, -1 to 1
 when = "above"      # or "below"
 
@@ -55,7 +71,7 @@ program = "C:/Sims/FlightSim/sim.exe"
 args = ["--fullscreen"]
 ```
 
-The cog only stores this. A front end runs it when the user presses Launch, with the program and arguments kept separate and never passed through a shell.
+The cog only stores this. A front end runs it when the user presses Launch, with the program and arguments kept separate and never passed through a shell. `program` must be an absolute path (`/usr/bin/x`, `C:/Sims/sim.exe`, `C:\Sims\sim.exe` or a `\\server\share` path); a relative one is refused, because what it would run depends on where the front end happens to be started.
 
 ## Rules
 

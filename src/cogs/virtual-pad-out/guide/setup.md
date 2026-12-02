@@ -50,4 +50,4 @@ If the entry is absent, see **Troubleshoot**.
 | `--timeout-ms N` | Neutralise after N ms without a valid frame. 20 to 10000, default 250. |
 | `--dry-run` | Print the XInput report for each frame and send nothing. Works on any platform. |
 | `--probe` | Report whether a backend is present, then exit. |
-| `--source NAME`, `--bus PATH` | Unix only: read the cogbus topic `input.gamepad.mapped/NAME`. |
+| `--source NAME`, `--bus PATH` | Unix only: read the cogbus topic `input.gamepad.mapped/NAME`. `NAME` is one source id (1 to 64 letters, digits, `.`, `_`, `-`; default `gamepad0`, what `gamepad-map` publishes as). A wildcard is refused: only the source you name can keep the pad live. `PATH` is an absolute socket path. |

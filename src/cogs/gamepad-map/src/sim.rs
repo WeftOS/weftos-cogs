@@ -47,7 +47,10 @@ mod tests {
     fn every_frame_is_in_range_and_maps_with_the_standard_profile() {
         for i in 0..500 {
             let f = frame(i);
-            assert!(f.axes.iter().all(|a| (-1.0..=1.0).contains(a)), "frame {i}");
+            assert!(
+                f.axes.iter().flatten().all(|a| (-1.0..=1.0).contains(a)),
+                "frame {i}"
+            );
             let m = map_frame(&Profile::standard(), "default", &f).expect("maps");
             assert_eq!(m.provenance["simulated"], true);
         }

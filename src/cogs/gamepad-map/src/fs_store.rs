@@ -161,7 +161,9 @@ mod testutil {
 mod tests {
     use super::testutil::Scratch;
     use super::*;
-    use crate::profile::{AxisMap, Button, ButtonMap, ButtonSource, Calibration, Launch, When};
+    use crate::profile::{
+        AxisMap, Button, ButtonMap, ButtonSource, Calibration, Input, Launch, When,
+    };
 
     fn name(s: &str) -> ProfileName {
         ProfileName::new(s).expect("valid name")
@@ -174,7 +176,7 @@ mod tests {
             args: vec!["--fullscreen".into(), "a b".into()],
         });
         p.axes.ly = Some(AxisMap {
-            source: 2,
+            input: Input::Code(2),
             invert: true,
             deadzone: 0.05,
             curve: 1.7,
@@ -187,7 +189,7 @@ mod tests {
         p.buttons.push(ButtonMap {
             target: Button::Y,
             source: ButtonSource::AxisThreshold {
-                axis: 6,
+                axis: Input::Index(6),
                 threshold: -0.25,
                 when: When::Below,
             },

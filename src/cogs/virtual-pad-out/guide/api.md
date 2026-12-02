@@ -4,7 +4,7 @@
 
 ## Input: `gamepad.mapped.v1`
 
-One JSON object per line on standard input, or the cogbus topic `input.gamepad.mapped/<source>` on Unix.
+One JSON object per line on standard input, or the cogbus topic `input.gamepad.mapped/<source>` on Unix (one configured source; default `gamepad0`).
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -30,6 +30,10 @@ The pad is neutralised, meaning sticks centred, triggers released and all button
 - standard input ends;
 - the cog shuts down.
 
+The stall check runs after every input line, not only when input goes quiet, so a stream of refused lines arriving faster than the check interval cannot hold the pad. A refused frame does not restart the timer.
+
+The cog never waits on its own output while the pad is live: lines for standard output and standard error go through a bounded queue and a writer thread, and when a reader stops draining them the oldest lines are dropped (counted as `lines_dropped` in `ended`). The pad is released on time whatever the reader does.
+
 The stall timer counts time since the last valid frame as received here. It does not compare `t_ns` to the local clock, because the chain can run across machines whose clocks differ.
 
 ## Output
@@ -43,7 +47,7 @@ JSON lines on standard output, each with an `event`:
 | `neutralised` | `reason`: `stale`, `input_ended` or `shutdown` |
 | `pad_error` | `error` |
 | `report` | `report` (only with `--dry-run`) |
-| `ended` | `frames`, `refused`, `neutralised`, `pad_errors` |
+| `ended` | `frames`, `refused`, `neutralised`, `pad_errors`, `lines_dropped` |
 | `status` | `available`, `backend`, and on failure `error: "no_backend"` and `reason` |
 
 ## Exit codes

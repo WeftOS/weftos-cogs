@@ -4,7 +4,7 @@
 name = "cog-gamepad-in"
 version = "0.1.0"
 edition = "2021"
-description = "Reads any HID joystick or gamepad (gilrs natively, the browser Gamepad API on wasm) and publishes its axes, buttons and hats as gamepad.frame.v1, fail-honest"
+description = "Reads any HID joystick or gamepad (gilrs on Windows and macOS, evdev on Linux, the browser Gamepad API on wasm) and publishes its axes, buttons and hats as gamepad.frame.v1, fail-honest"
 publish = false
 
 # A library with everything except platform I/O, and a thin binary over it (the
@@ -27,10 +27,17 @@ serde_json = "1.0"
 
 # `gilrs` is approved for this cog only (T8L plan, decision 2). It is not in the workspace
 # manifest. Default features keep the Windows Gaming Input backend on Windows (see
-# docs/adrs/ADR-190-gamepad-in.md for its window requirement). Not built for wasm: the
-# browser build reads the Gamepad API instead.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# docs/adrs/ADR-190-gamepad-in.md for its window requirement). Windows and macOS only: on
+# Linux gilrs needs the system libudev, which the CI build, the repo gate and the ARM
+# cross-builds do not have. Linux reads through `evdev` instead. The browser build reads
+# the Gamepad API.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 gilrs = "0.11"
+
+# Linux: the pure-Rust `evdev` crate reads /dev/input/event* directly (no libudev, no C
+# build). A cog-local dependency, as gilrs is.
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
 
 # The cogbus is a Unix socket with SCM_RIGHTS (ADR-122), so its client and libc exist on
 # Unix only. Windows builds and runs with stdout JSON lines alone.

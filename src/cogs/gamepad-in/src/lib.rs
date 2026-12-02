@@ -2,11 +2,12 @@
 //! selection, the simulator, argument parsing and the JSON-lines reports live here so the
 //! native binary and the wasm build share them (ADR-190).
 //!
-//! Platform input: gilrs on native targets (`hid`), the browser Gamepad API on
-//! `wasm32` (`web`). The cogbus client is Unix-only (`bus`, `link`).
+//! Platform input: gilrs on Windows and macOS, evdev on Linux (`hid`), the browser Gamepad
+//! API on `wasm32` (`web`). The cogbus client is Unix-only (`bus`, `link`).
 
 pub mod args;
 pub mod clock;
+pub mod evmap;
 pub mod frame;
 pub mod guide;
 pub mod pad;
@@ -15,6 +16,10 @@ pub mod sim;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hid;
+#[cfg(target_os = "linux")]
+mod hid_evdev;
+#[cfg(any(windows, target_os = "macos"))]
+mod hid_gilrs;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 

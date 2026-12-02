@@ -1,27 +1,57 @@
 //! The mapping itself: calibration, invert, deadzone, response curve, button sources.
+//!
+//! A profile entry reads an input by platform code (looked up in the frame's `axis_codes`
+//! or `button_codes`) or, as the fallback, by position. A `null` value in the frame is
+//! neutral for the entries that read it (a stick centres, a trigger and a button release)
+//! and for no other entry. An input the frame does not have at all refuses the whole frame.
 
 use std::fmt;
 
 use serde_json::Value;
 
-use crate::profile::{AxisMap, ButtonSource, HatDirection, Profile, When};
+use crate::profile::{AxisMap, ButtonSource, HatDirection, Input, Profile, When};
 use crate::wire::{Frame, Mapped};
 
 /// A frame the active profile cannot be applied to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MapError {
-    /// The profile reads an input the frame does not have.
+    /// The profile reads a position the frame does not have.
     MissingInput {
         kind: &'static str,
         index: usize,
         len: usize,
     },
+    /// The profile reads a platform code the frame's code list does not contain.
+    MissingCode { kind: &'static str, code: u32 },
+    /// The profile reads a platform code but the frame carries no code list for it.
+    NoCodes { kind: &'static str, code: u32 },
+    /// The mapping produced a value that is not a finite number. Never sent on as `null`.
+    NonFinite { output: &'static str },
 }
 
 impl fmt::Display for MapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self::MissingInput { kind, index, len } = self;
-        write!(f, "profile reads {kind} {index} but the frame has {len}")
+        match self {
+            Self::MissingInput { kind, index, len } => {
+                write!(f, "profile reads {kind} {index} but the frame has {len}")
+            }
+            Self::MissingCode { kind, code } => {
+                write!(
+                    f,
+                    "profile reads {kind} code {code} but the frame has no such {kind}"
+                )
+            }
+            Self::NoCodes { kind, code } => write!(
+                f,
+                "profile reads {kind} code {code} but the frame lists no {kind} codes"
+            ),
+            Self::NonFinite { output } => {
+                write!(
+                    f,
+                    "the mapping produced a value that is not finite for {output}"
+                )
+            }
+        }
     }
 }
 
@@ -70,36 +100,56 @@ impl AxisMap {
     }
 }
 
-fn axis(frame: &Frame, index: usize) -> Result<f64, MapError> {
-    frame
-        .axes
-        .get(index)
-        .copied()
-        .ok_or(MapError::MissingInput {
-            kind: "axis",
-            index,
-            len: frame.axes.len(),
-        })
+/// The position of `input` among `len` values, going by `codes` for a code.
+fn position(
+    kind: &'static str,
+    input: Input,
+    codes: Option<&[u32]>,
+    len: usize,
+) -> Result<usize, MapError> {
+    match input {
+        Input::Index(index) if index < len => Ok(index),
+        Input::Index(index) => Err(MapError::MissingInput { kind, index, len }),
+        Input::Code(code) => {
+            let codes = codes.ok_or(MapError::NoCodes { kind, code })?;
+            codes
+                .iter()
+                .position(|c| *c == code)
+                .ok_or(MapError::MissingCode { kind, code })
+        }
+    }
 }
 
+/// An axis value: `Ok(None)` when the frame holds `null` for it.
+fn axis(frame: &Frame, input: Input) -> Result<Option<f64>, MapError> {
+    let i = position("axis", input, frame.axis_codes.as_deref(), frame.axes.len())?;
+    Ok(frame.axes[i])
+}
+
+/// A button state: `Ok(None)` when the frame holds `null` for it.
+fn button(frame: &Frame, input: Input) -> Result<Option<bool>, MapError> {
+    let i = position(
+        "button",
+        input,
+        frame.button_codes.as_deref(),
+        frame.buttons.len(),
+    )?;
+    Ok(frame.buttons[i])
+}
+
+/// Whether a source presses its button. An unknown (`null`) source is released: it counts
+/// as neutral for this entry only.
 fn pressed(frame: &Frame, source: ButtonSource) -> Result<bool, MapError> {
     Ok(match source {
-        ButtonSource::Button(i) => *frame.buttons.get(i).ok_or(MapError::MissingInput {
-            kind: "button",
-            index: i,
-            len: frame.buttons.len(),
-        })?,
+        ButtonSource::Button(input) => button(frame, input)?.unwrap_or(false),
         ButtonSource::AxisThreshold {
             axis: a,
             threshold,
             when,
-        } => {
-            let v = axis(frame, a)?;
-            match when {
-                When::Above => v > threshold,
-                When::Below => v < threshold,
-            }
-        }
+        } => axis(frame, a)?.is_some_and(|v| match when {
+            When::Above => v > threshold,
+            When::Below => v < threshold,
+        }),
         ButtonSource::Hat { hat, direction } => {
             let [x, y] = *frame.hats.get(hat).ok_or(MapError::MissingInput {
                 kind: "hat",
@@ -116,20 +166,38 @@ fn pressed(frame: &Frame, source: ButtonSource) -> Result<bool, MapError> {
     })
 }
 
+fn finite(output: &'static str, v: f64) -> Result<f64, MapError> {
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(MapError::NonFinite { output })
+    }
+}
+
 /// Apply `profile` (named `name`) to `frame`.
 ///
 /// # Errors
-/// [`MapError::MissingInput`] when the profile reads an axis, button or hat the frame lacks.
-/// The frame is refused whole; a missing input is never replaced by a made-up value.
+/// [`MapError::MissingInput`], [`MapError::MissingCode`] or [`MapError::NoCodes`] when the
+/// profile reads an axis, button or hat the frame lacks, and [`MapError::NonFinite`] when
+/// the numbers (an extreme raw value against an extreme calibration) give no finite output.
+/// The frame is refused whole; a missing input is never replaced by a made-up value. A
+/// `null` value is not missing: it reads as neutral for the entries that use it.
 pub fn map_frame(profile: &Profile, name: &str, frame: &Frame) -> Result<Mapped, MapError> {
-    let stick = |m: &Option<AxisMap>| -> Result<f64, MapError> {
-        m.as_ref()
-            .map_or(Ok(0.0), |m| axis(frame, m.source).map(|r| m.apply_stick(r)))
+    let stick = |output: &'static str, m: &Option<AxisMap>| -> Result<f64, MapError> {
+        match m {
+            None => Ok(0.0),
+            Some(m) => {
+                axis(frame, m.input)?.map_or(Ok(0.0), |raw| finite(output, m.apply_stick(raw)))
+            }
+        }
     };
-    let trigger = |m: &Option<AxisMap>| -> Result<f64, MapError> {
-        m.as_ref().map_or(Ok(0.0), |m| {
-            axis(frame, m.source).map(|r| m.apply_trigger(r))
-        })
+    let trigger = |output: &'static str, m: &Option<AxisMap>| -> Result<f64, MapError> {
+        match m {
+            None => Ok(0.0),
+            Some(m) => {
+                axis(frame, m.input)?.map_or(Ok(0.0), |raw| finite(output, m.apply_trigger(raw)))
+            }
+        }
     };
     let a = &profile.axes;
     let mut buttons = 0u16;
@@ -140,12 +208,12 @@ pub fn map_frame(profile: &Profile, name: &str, frame: &Frame) -> Result<Mapped,
     }
     Ok(Mapped {
         schema: crate::wire::MAPPED_SCHEMA,
-        lx: stick(&a.lx)?,
-        ly: stick(&a.ly)?,
-        rx: stick(&a.rx)?,
-        ry: stick(&a.ry)?,
-        lt: trigger(&a.lt)?,
-        rt: trigger(&a.rt)?,
+        lx: stick("lx", &a.lx)?,
+        ly: stick("ly", &a.ly)?,
+        rx: stick("rx", &a.rx)?,
+        ry: stick("ry", &a.ry)?,
+        lt: trigger("lt", &a.lt)?,
+        rt: trigger("rt", &a.rt)?,
         buttons,
         profile: name.to_string(),
         t_ns: frame.t_ns,
@@ -158,8 +226,11 @@ pub fn map_frame(profile: &Profile, name: &str, frame: &Frame) -> Result<Mapped,
 pub fn frame_of(axes: Vec<f64>, buttons: Vec<bool>, hats: Vec<[i8; 2]>, t_ns: u64) -> Frame {
     Frame {
         schema: None,
-        axes,
-        buttons,
+        health: None,
+        axes: axes.into_iter().map(Some).collect(),
+        axis_codes: None,
+        buttons: buttons.into_iter().map(Some).collect(),
+        button_codes: None,
         hats,
         t_ns,
         provenance: Value::Null,
@@ -273,7 +344,7 @@ mod tests {
         p.buttons.push(ButtonMap {
             target: Button::A,
             source: ButtonSource::AxisThreshold {
-                axis: 1,
+                axis: Input::Index(1),
                 threshold: 0.5,
                 when: When::Above,
             },
@@ -281,7 +352,7 @@ mod tests {
         p.buttons.push(ButtonMap {
             target: Button::B,
             source: ButtonSource::AxisThreshold {
-                axis: 0,
+                axis: Input::Index(0),
                 threshold: -0.9,
                 when: When::Below,
             },
@@ -308,7 +379,7 @@ mod tests {
         for i in [0, 1] {
             p.buttons.push(ButtonMap {
                 target: Button::X,
-                source: ButtonSource::Button(i),
+                source: ButtonSource::Button(Input::Index(i)),
             });
         }
         let out = map_frame(&p, "p", &frame_of(vec![], vec![false, true], vec![], 0)).unwrap();
@@ -336,6 +407,160 @@ mod tests {
             map_frame(&Profile::standard(), "default", &no_hat),
             Err(MapError::MissingInput { kind: "hat", .. })
         ));
+    }
+
+    /// A frame as `gamepad-in` sends it: values with their platform codes.
+    fn coded(axes: &[(u32, Option<f64>)], buttons: &[(u32, Option<bool>)]) -> Frame {
+        let mut f = frame_of(vec![], vec![], vec![], 1);
+        f.axes = axes.iter().map(|(_, v)| *v).collect();
+        f.axis_codes = Some(axes.iter().map(|(c, _)| *c).collect());
+        f.buttons = buttons.iter().map(|(_, v)| *v).collect();
+        f.button_codes = Some(buttons.iter().map(|(c, _)| *c).collect());
+        f
+    }
+
+    fn code_profile() -> Profile {
+        let mut p = Profile::default();
+        p.axes.lx = Some(AxisMap::from_code(3));
+        p.axes.rt = Some(AxisMap::from_code(5));
+        p.buttons.push(ButtonMap {
+            target: Button::A,
+            source: ButtonSource::Button(Input::Code(289)),
+        });
+        p.buttons.push(ButtonMap {
+            target: Button::B,
+            source: ButtonSource::AxisThreshold {
+                axis: Input::Code(7),
+                threshold: 0.5,
+                when: When::Above,
+            },
+        });
+        p
+    }
+
+    /// The reason axis positions must not be used: the same controller, before and after a
+    /// new axis first reports, lists its axes at different positions. By code the mapping
+    /// reads the same control both times.
+    #[test]
+    fn a_code_reads_the_same_control_when_positions_shift() {
+        let p = code_profile();
+        let before = coded(
+            &[(3, Some(0.5)), (5, Some(1.0)), (7, Some(0.0))],
+            &[(288, Some(false)), (289, Some(true))],
+        );
+        // Axis 1 reported for the first time: every later axis moves one place along.
+        let after = coded(
+            &[
+                (1, Some(-0.9)),
+                (3, Some(0.5)),
+                (5, Some(1.0)),
+                (7, Some(0.0)),
+            ],
+            &[(288, Some(false)), (289, Some(true))],
+        );
+        let a = map_frame(&p, "p", &before).unwrap();
+        let b = map_frame(&p, "p", &after).unwrap();
+        assert_eq!((a.lx, a.rt, a.buttons), (0.5, 1.0, Button::A.bit()));
+        assert_eq!((b.lx, b.rt, b.buttons), (a.lx, a.rt, a.buttons));
+
+        // The same profile by index drifts onto a different control.
+        let mut idx = Profile::default();
+        idx.axes.lx = Some(AxisMap::from_source(1));
+        let drift_a = map_frame(&idx, "i", &before).unwrap().lx;
+        let drift_b = map_frame(&idx, "i", &after).unwrap().lx;
+        assert_ne!(drift_a, drift_b, "index mapping is only a fallback");
+    }
+
+    #[test]
+    fn a_code_the_frame_lacks_or_a_frame_without_codes_is_refused() {
+        let p = code_profile();
+        let no_axis_5 = coded(&[(3, Some(0.5)), (7, Some(0.0))], &[(289, Some(true))]);
+        assert_eq!(
+            map_frame(&p, "p", &no_axis_5),
+            Err(MapError::MissingCode {
+                kind: "axis",
+                code: 5
+            })
+        );
+        let no_button = coded(
+            &[(3, Some(0.5)), (5, Some(0.0)), (7, Some(0.0))],
+            &[(288, Some(true))],
+        );
+        assert_eq!(
+            map_frame(&p, "p", &no_button),
+            Err(MapError::MissingCode {
+                kind: "button",
+                code: 289
+            })
+        );
+        let plain = frame_of(vec![0.0; 8], vec![true; 300], vec![], 0);
+        assert_eq!(
+            map_frame(&p, "p", &plain),
+            Err(MapError::NoCodes {
+                kind: "button",
+                code: 289
+            }),
+            "a code cannot be resolved without the code list, and is not guessed by position"
+        );
+    }
+
+    /// One NaN axis must silence only the entries that read it.
+    #[test]
+    fn a_null_value_is_neutral_only_for_the_entries_that_read_it() {
+        let mut p = Profile::default();
+        p.axes.lx = Some(AxisMap::from_code(0)); // reads the null axis
+        p.axes.ly = Some(AxisMap::from_code(1));
+        p.axes.rt = Some(AxisMap::from_code(2)); // a trigger reading the null axis
+        p.buttons.push(ButtonMap {
+            target: Button::A,
+            source: ButtonSource::Button(Input::Code(10)), // null button
+        });
+        p.buttons.push(ButtonMap {
+            target: Button::B,
+            source: ButtonSource::Button(Input::Code(11)),
+        });
+        p.buttons.push(ButtonMap {
+            target: Button::X,
+            source: ButtonSource::AxisThreshold {
+                axis: Input::Code(0), // null axis as a switch
+                threshold: -0.5,
+                when: When::Below,
+            },
+        });
+        let f = coded(
+            &[(0, None), (1, Some(0.75)), (2, None)],
+            &[(10, None), (11, Some(true))],
+        );
+        let out = map_frame(&p, "p", &f).unwrap();
+        assert_eq!((out.lx, out.rt), (0.0, 0.0), "null reads neutral");
+        assert_eq!(out.ly, 0.75, "the other axis is untouched");
+        assert_eq!(
+            out.buttons,
+            Button::B.bit(),
+            "only the known button presses"
+        );
+    }
+
+    #[test]
+    fn a_non_finite_result_is_refused_not_sent_as_null() {
+        // An extreme calibration against an extreme raw value divides infinity by infinity.
+        let mut p = Profile::default();
+        p.axes.lx = Some(AxisMap {
+            calibration: Calibration {
+                min: -1.7e308,
+                center: -1.0e308,
+                max: 1.0e308,
+            },
+            ..AxisMap::from_source(0)
+        });
+        p.validate().unwrap();
+        let f = frame_of(vec![1.0e308], vec![], vec![], 3);
+        assert_eq!(
+            map_frame(&p, "p", &f),
+            Err(MapError::NonFinite { output: "lx" })
+        );
+        // A tame value through the same profile is fine, so the refusal is about the result.
+        assert!(map_frame(&p, "p", &frame_of(vec![0.0], vec![], vec![], 3)).is_ok());
     }
 
     #[test]

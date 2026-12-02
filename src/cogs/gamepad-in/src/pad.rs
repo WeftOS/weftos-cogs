@@ -1,6 +1,8 @@
 //! The seam between the cog and the input layer. `PadSource` is what gilrs (or the
 //! simulator, or a test fake) provides; device selection and frame polling are pure over it.
 
+use std::collections::BTreeSet;
+
 use crate::frame::{build_frame, null_frame, Device, Frame, Health, Provenance, RawState};
 
 pub trait PadSource {
@@ -15,6 +17,56 @@ pub trait PadSource {
     /// no devices.
     fn unavailable(&self) -> Option<&str> {
         None
+    }
+}
+
+/// The axis and button codes one device is known to carry. A backend that cannot list a
+/// device's elements up front (gilrs fills its state only as events arrive) learns them
+/// here, so the frame keeps one length and one order from then on. The set only grows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layout {
+    axes: BTreeSet<u32>,
+    buttons: BTreeSet<u32>,
+}
+
+impl Layout {
+    /// Start from codes the backend knows the device has.
+    pub fn seeded(
+        axes: impl IntoIterator<Item = u32>,
+        buttons: impl IntoIterator<Item = u32>,
+    ) -> Self {
+        Self {
+            axes: axes.into_iter().collect(),
+            buttons: buttons.into_iter().collect(),
+        }
+    }
+
+    /// Add every element `raw` carries.
+    pub fn learn(&mut self, raw: &RawState) {
+        self.axes.extend(raw.axes.iter().map(|(c, _)| *c));
+        self.buttons.extend(raw.buttons.iter().map(|(c, _)| *c));
+    }
+
+    /// `raw` with every known element present. An axis that has not reported is NaN, which
+    /// the frame builder turns into `null` (unknown, never a made-up zero); a button that
+    /// has not reported reads released.
+    #[must_use]
+    pub fn fill(&self, mut raw: RawState) -> RawState {
+        let have_axes: BTreeSet<u32> = raw.axes.iter().map(|(c, _)| *c).collect();
+        let have_buttons: BTreeSet<u32> = raw.buttons.iter().map(|(c, _)| *c).collect();
+        raw.axes.extend(
+            self.axes
+                .iter()
+                .filter(|c| !have_axes.contains(c))
+                .map(|c| (*c, f32::NAN)),
+        );
+        raw.buttons.extend(
+            self.buttons
+                .iter()
+                .filter(|c| !have_buttons.contains(c))
+                .map(|c| (*c, false)),
+        );
+        raw
     }
 }
 
@@ -314,5 +366,59 @@ mod tests {
             poll_frame(&mut empty, None, 1, 1).provenance,
             Provenance::Simulated
         );
+    }
+
+    #[test]
+    fn a_learned_layout_keeps_frame_length_and_order_when_an_axis_reports_late() {
+        let dev = d(1, "Pad", "ab");
+        let early = RawState {
+            axes: vec![(3, 0.5), (0, -0.5)],
+            buttons: vec![(10, true)],
+            hats: vec![],
+        };
+        let late = RawState {
+            axes: vec![(3, 0.5), (0, -0.5), (1, 0.25)],
+            buttons: vec![(10, true), (11, false)],
+            hats: vec![],
+        };
+        // Without a layout, the late axis shifts every later position.
+        let a = build_frame(&dev, &early, 1, 1, Provenance::Live);
+        let b = build_frame(&dev, &late, 2, 2, Provenance::Live);
+        assert_ne!(a.axis_codes, b.axis_codes);
+
+        // With a layout seeded from what the backend knows, the shape never changes.
+        let mut layout = Layout::seeded([0, 1, 3], [10, 11]);
+        layout.learn(&early);
+        let a = build_frame(&dev, &layout.fill(early), 1, 1, Provenance::Live);
+        layout.learn(&late);
+        let b = build_frame(&dev, &layout.fill(late), 2, 2, Provenance::Live);
+        assert_eq!(a.axis_codes, Some(vec![0, 1, 3]));
+        assert_eq!(a.axis_codes, b.axis_codes);
+        assert_eq!(a.button_codes, b.button_codes);
+        assert_eq!(
+            a.axes,
+            Some(vec![Some(-0.5), None, Some(0.5)]),
+            "unreported is null"
+        );
+        assert_eq!(a.buttons, Some(vec![true, false]));
+        assert_eq!(b.axes, Some(vec![Some(-0.5), Some(0.25), Some(0.5)]));
+    }
+
+    #[test]
+    fn a_layout_never_shrinks_and_never_overwrites_a_reported_value() {
+        let mut layout = Layout::default();
+        layout.learn(&RawState {
+            axes: vec![(0, 1.0), (1, 1.0)],
+            ..RawState::default()
+        });
+        let out = layout.fill(RawState {
+            axes: vec![(1, -1.0)],
+            ..RawState::default()
+        });
+        let mut axes = out.axes.clone();
+        axes.sort_by_key(|(c, _)| *c);
+        assert_eq!(axes.len(), 2);
+        assert!(axes[0].1.is_nan());
+        assert_eq!(axes[1], (1, -1.0));
     }
 }

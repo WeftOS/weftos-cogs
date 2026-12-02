@@ -60,9 +60,15 @@ Topic names and schemas follow the existing cog convention (`[[inputs]]` and `[[
 | `radio.t8l.state` | `t8l.state.v1` | `t8l-link` | scope | reading: connection, firmware/version, settings snapshot |
 | `radio.t8l.event` | `t8l.event.v1` | `t8l-link` | scope | event: command result (`ok` or an error), bind/calibration progress |
 | `radio.t8l.cmd` | `t8l.cmd.v1` | scope | `t8l-link` | command: `read_settings`, `write_settings{...}`, `bind`, `trim_reset`, `calibrate{step}`, `version`; each has a client `id` that is echoed in the event |
-| `input.gamepad.frame` | `gamepad.frame.v1` | `gamepad-in` | `gamepad-map`, scope | reading: `device{id,name,uuid}`, `axes[]` in -1.0..1.0, `buttons[]` as bool, `hats[]`, `t_ns` |
+| `input.gamepad.frame` | `gamepad.frame.v1` | `gamepad-in` | `gamepad-map`, scope | reading: `device{id,name,uuid}`, `axes[]` in -1.0..1.0 (`null` for not-a-number), `axis_codes[]`, `buttons[]` as bool, `button_codes[]`, `hats[]`, `health`, `t_ns` |
 | `input.gamepad.profile` | `gamepad.profile.v1` | scope | `gamepad-map` | command: select or replace the active profile |
 | `input.gamepad.mapped` | `gamepad.mapped.v1` | `gamepad-map` | `virtual-pad-out`, scope | reading: XInput-shaped `lx,ly,rx,ry,lt,rt` plus a `buttons` bitmask, the active `profile`, `t_ns` |
+
+**Frame stream timing.** `gamepad.frame.v1` is a **stream at 10 Hz or faster** while a device is connected: `gamepad-in` sends a frame whenever the reading changes and never more than 100 ms (nominal, monotonic clock) after the previous one, and its `--rate` is at least 10. A consumer treats **more than 250 ms without a frame as a dead source** and fails safe: `virtual-pad-out` neutralises the pad after 250 ms. A held switch is therefore re-sent every 100 ms and never released by the timeout. Reports with no reading (`no_device`, `no_source`, `ambiguous`) are sparse (about 1 Hz) and not published on the bus.
+
+**Element addressing.** Each axis and button in a frame carries its platform code (`axis_codes`, `button_codes`, same order and length as the values). A profile (`gamepad-map`) names an input by **code**, which stays the same when other axes appear; the **index** into the array is a fallback for senders without codes and shifts if the sender lists a different set. A `null` value is neutral for the profile entries that read it only; a frame whose `health` is not `ok` is dropped, not mapped.
+
+**Source ids.** One rule for `gamepad-in --source`, `gamepad-map --name` and `--source`, and `virtual-pad-out --source`: 1 to 64 ASCII letters, digits, `.`, `_` or `-`. `virtual-pad-out` subscribes to one source (default `gamepad0`, what `gamepad-map` publishes as), never `*`. `--bus` is an absolute socket path.
 
 **Transport.** The cogbus (ADR-122) is a Unix socket with `SCM_RIGHTS` and shared memory, so it does not exist on Windows. Every cog in this set must therefore support two transports:
 - The cogbus where it is present (macOS, Linux).
