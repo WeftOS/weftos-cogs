@@ -1,0 +1,88 @@
+# T8L radio manager as cogs
+
+Status: approved 2026-12-02 (split, dependencies, test hosts). Branch `feat/t8l-radio-cogs`.
+
+Date: 2026-12-02
+
+Board card: `f2e6fc8c` "T8L radio manager: egui app for RadioMaster T8L config and Windows game-controller compatibility" (WeftOS board).
+
+## Purpose
+
+Configure a RadioMaster T8L over its USB VCP serial port without the browser Web Serial page, and make the T8L usable as a game controller in Windows simulators with per-game profiles.
+
+The card was written as one crate (`crates/weftos-t8l`, binary `weft-t8l`). The owner asked on 2026-12-02 for it to be built as single-purpose cogs instead: one cog does one job, the cogs are chained over mesh topics, and the egui app is a companion that subscribes and sends commands. This plan replaces the single-crate scope. The card's acceptance criteria still apply.
+
+## Cogs
+
+| Cog | One job | In | Out | Runs on |
+|---|---|---|---|---|
+| `t8l-link` | Talk to the T8L over USB VCP serial: the `0xA5 0x55` frame codec, read and write settings, bind, trim reset, calibration, firmware and version | serial port; `mesh.radio.t8l.v1.cmd` | `mesh.radio.t8l.v1.state`, `.v1.event` | the node the T8L is plugged into |
+| `gamepad-in` | Read any HID joystick (the T8L in USB joystick mode, or any other pad): axes, buttons, hats | HID (gilrs) | `mesh.input.gamepad.v1.frame` | the node the controller is plugged into |
+| `gamepad-map` | Apply deadzone, calibration and a per-game profile (axis and button mapping) | `mesh.input.gamepad.v1.frame`; profiles (TOML, user config dir); `mesh.input.gamepad.v1.profile` | `mesh.input.gamepad.v1.mapped` | anywhere |
+| `virtual-pad-out` | Present the mapped frames to Windows as a virtual controller that sims can see (ViGEm) | `mesh.input.gamepad.v1.mapped` | a virtual XInput or DS4 device | the Windows node running the sim |
+
+The egui companion is `crates/cog-t8l-scope`, in the style of the existing `cog-*-scope` crates. It has three tabs:
+- **Device:** drives `t8l-link`.
+- **Controller:** shows `gamepad-in` and `gamepad-map` live, and edits deadzone and calibration.
+- **Games:** edits and selects profiles, including each profile's launch command.
+
+It owns no hardware, so it can run on any node.
+
+`gamepad-in`, `gamepad-map` and `virtual-pad-out` are not T8L-specific on purpose. Any controller can reuse them.
+
+Each cog gets a `cog.toml`, an ADR-104 guide (`guide/guide.toml` plus Markdown) and a topic contract. Topics follow the `mesh.<domain>.v1.*` pattern.
+
+## Lanes
+
+1. **Protocol spec (no new dependencies).** Reverse-engineer the `0xA5 0x55` frame family from the public page `https://radiomaster-rc.github.io/RM-Web-Page/Connection.html`. Write `docs/hardware/t8l-protocol.md`, covering every frame, field and CRC, plus test vectors computed with the page's own JS.
+2. **`t8l-link`.** Codec round-trip tests for every documented frame, including the CRC vectors. Serial transport on `serialport = { version = "4", default-features = false }`, which `ld6002-radar`, `ld6004-radar` and `ld2450-radar` already use.
+3. **`gamepad-in`.** Adds the new dependency `gilrs`.
+4. **`gamepad-map`.** Profile schema, persist and reload tests.
+5. **`virtual-pad-out`.** Adds the new dependency `vigem-client`. Windows only.
+6. **`cog-t8l-scope`.** egui companion.
+7. **Docs.** `docs/guides/t8l-radio-manager.md` and the per-cog guides.
+
+Each lane builds in its own worktree. Builds and tests run on the CI host, not the Mac. Rust lanes load `rust-best-practices`, and reviews use `rust-review`. Windows code is checked with `cargo check --target x86_64-pc-windows-msvc`.
+
+## Decisions (owner, 2026-12-02)
+
+1. **Split approved** as in the table above.
+2. **Dependencies approved where a cog introduces them.** Cogs are standalone crates outside the workspace (`exclude = ["src/cogs/*"]`), so `gilrs` goes only into `gamepad-in/Cargo.toml` and `vigem-client` only into `virtual-pad-out/Cargo.toml`, under a Windows target. Nothing is added to the workspace `Cargo.toml`.
+3. **Test hosts:** Windows, macOS, Android and Apple devices. Windows (a test host with native Windows cargo) and macOS are the hosts for this card. Android and iOS hosting of cogs is not established and is out of scope for this card (see Open).
+4. **Hardware check:** the owner connects the T8L when the cogs are ready to test.
+
+## Contracts
+
+Topic names and schemas follow the existing cog convention (`[[inputs]]` and `[[outputs]]` in `cog.toml`, for example `audio.pcm` with schema `pcm.s16le.v1`).
+
+| Topic | Schema | Writer | Readers | Class |
+|---|---|---|---|---|
+| `radio.t8l.state` | `t8l.state.v1` | `t8l-link` | scope | reading: connection, firmware/version, settings snapshot |
+| `radio.t8l.event` | `t8l.event.v1` | `t8l-link` | scope | event: command result (`ok` or an error), bind/calibration progress |
+| `radio.t8l.cmd` | `t8l.cmd.v1` | scope | `t8l-link` | command: `read_settings`, `write_settings{...}`, `bind`, `trim_reset`, `calibrate{step}`, `version`; each has a client `id` that is echoed in the event |
+| `input.gamepad.frame` | `gamepad.frame.v1` | `gamepad-in` | `gamepad-map`, scope | reading: `device{id,name,uuid}`, `axes[]` in -1.0..1.0, `buttons[]` as bool, `hats[]`, `t_ns` |
+| `input.gamepad.profile` | `gamepad.profile.v1` | scope | `gamepad-map` | command: select or replace the active profile |
+| `input.gamepad.mapped` | `gamepad.mapped.v1` | `gamepad-map` | `virtual-pad-out`, scope | reading: XInput-shaped `lx,ly,rx,ry,lt,rt` plus a `buttons` bitmask, the active `profile`, `t_ns` |
+
+**Transport.** The cogbus (ADR-122) is a Unix socket with `SCM_RIGHTS` and shared memory, so it does not exist on Windows. Every cog in this set must therefore support two transports:
+- The cogbus where it is present (macOS, Linux).
+- JSON lines on stdin and stdout everywhere, Windows included.
+
+On Windows the chain is a pipe: `cog-gamepad-in | cog-gamepad-map | cog-virtual-pad-out`. The scope either joins the bus or starts the chain as child processes and talks to them over their stdin and stdout. JSON lines on stdout is already how cogs report. Reading stdin is new and is shared by all five crates.
+
+**Writes to the radio.** Only `t8l-link` opens the serial port, and it holds the port exclusively while it runs. Settings writes, bind, trim reset and calibration happen only on an explicit `radio.t8l.cmd`; nothing writes at start. The HTTP export stays read-only and loopback by default, as in the other cogs. Firmware flashing is deferred to a follow-up card unless the protocol spec shows a safe, documented flow.
+
+**Profiles.** Each profile is a TOML file in the user config directory (`<config>/weftos/gamepad-profiles/<game>.toml`). It holds the axis and button map, deadzone, curve and the launch command. The launch command is a fixed program path plus an argument list. It is never passed through a shell, and the scope runs it only when the user presses Launch.
+
+## Open
+
+- `vigem-client` relies on the ViGEmBus driver. Its upstream maintenance status must be checked before the `virtual-pad-out` lane commits to it. A T8L in USB joystick mode already appears to Windows as a HID joystick, so `virtual-pad-out` is needed only for sims that require XInput or a remapped layout.
+- Android and iOS: gilrs platform coverage, and whether a cog process can run there at all, are not established. These need a follow-up card.
+
+## Done when
+
+- `t8l-link` reads the settings from a real T8L in VCP mode.
+- A Windows sim sees the mapped controller.
+- Profiles persist and reload.
+- The protocol and guide docs exist.
+- Every cog is clippy-clean.
