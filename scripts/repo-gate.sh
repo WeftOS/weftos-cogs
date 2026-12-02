@@ -141,7 +141,9 @@ docker run --rm \
   -v weftos-cogs-a1-cargo-git:/usr/local/cargo/git \
   -e CARGO_TARGET_DIR=/work/.cargo-target/wasm \
   rust:1.95-bookworm \
-  bash -c 'rustup target add wasm32-unknown-unknown && cargo build --locked --target wasm32-unknown-unknown -p cog-manager -p guide-view -p cog-ecg-scope -p cog-sound-scope -p cog-tof-scope --lib --profile release-wasm' \
+  bash -c 'rustup target add wasm32-unknown-unknown && cargo build --locked --target wasm32-unknown-unknown -p cog-manager -p guide-view -p cog-ecg-scope -p cog-sound-scope -p cog-tof-scope --lib --profile release-wasm \
+    && cd src/cogs/virtual-pad-out \
+    && CARGO_TARGET_DIR=/work/.cargo-target/wasm-cogs cargo build --locked --target wasm32-unknown-unknown --lib --profile release-wasm' \
   >"$wasm_log" 2>&1 || { tail -40 "$wasm_log"; rm -f "$wasm_log"; fail "wasm build"; }
 if grep -E '`(cog-manager|guide-view|cog-ecg-scope|cog-sound-scope|cog-tof-scope|sensor-guide)` \(lib\) generated' "$wasm_log"; then
   rm -f "$wasm_log"
@@ -153,6 +155,9 @@ for a in cog_manager.wasm guide_view.wasm cog_ecg_scope.wasm cog_sound_scope.was
   [ -s "$wasm_dir/$a" ] || fail "missing $a"
   echo "-- $a"
 done
+
+[ -s "$ROOT/.cargo-target/wasm-cogs/wasm32-unknown-unknown/release-wasm/cog_virtual_pad_out.wasm" ] || fail "missing cog_virtual_pad_out.wasm"
+echo "-- cog_virtual_pad_out.wasm"
 
 step "cog gate"
 export GUIDE_CHECK="$CARGO_TARGET_DIR/debug/guide-check"

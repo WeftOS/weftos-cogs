@@ -6,6 +6,20 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Cog libraries that also ship as WASM (Android, iOS, browser). Standalone crates,
+  # so they are not covered by the workspace wasm step in scripts/repo-gate.sh.
+  wasm-cog-libs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: virtual-pad-out library for wasm32-unknown-unknown
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cd src/cogs/virtual-pad-out
+          cargo build --locked --lib --target wasm32-unknown-unknown --profile release-wasm
+          test -s target/wasm32-unknown-unknown/release-wasm/cog_virtual_pad_out.wasm
+
   cross-build:
     runs-on: ubuntu-latest
     steps:

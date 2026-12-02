@@ -1,0 +1,37 @@
+# Guide for virtual-pad-out (WeftOS ADR-104 sensor-guide format, schema 1).
+# Pages are Markdown files next to this one (guide/<page>.md).
+
+schema = 1
+title = "Virtual Xbox 360 controller on Windows"
+sensor = "Mapped gamepad frames presented to Windows as an XInput controller through ViGEmBus"
+cog = "virtual-pad-out"
+cog_version = "0.1.0"
+medical = false
+pages = ["start", "setup", "troubleshoot", "api"]
+
+[links]
+cog_installed = "setup"
+cog_running = "setup"
+driver = "setup"
+no_backend = "troubleshoot"
+stuck_button = "troubleshoot"
+
+[[flow]]
+name = "gamepad-map"
+detail = "gamepad.mapped.v1 frames"
+
+[[flow]]
+name = "stdin or cogbus"
+detail = "JSON lines, one frame per line"
+
+[[flow]]
+name = "virtual-pad-out"
+detail = "XUSB report, neutral on stall"
+
+[[flow]]
+name = "ViGEmBus"
+detail = "virtual Xbox 360 controller"
+
+[[flow]]
+name = "The sim"
+detail = "sees an XInput pad"

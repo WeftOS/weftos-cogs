@@ -1,0 +1,44 @@
+[workspace]
+
+[package]
+name = "cog-virtual-pad-out"
+version = "0.1.0"
+edition = "2021"
+description = "Presents gamepad.mapped.v1 frames to Windows as a virtual Xbox 360 (XInput) controller; neutralises the pad when input stalls or ends"
+publish = false
+
+[lib]
+name = "cog_virtual_pad_out"
+path = "src/lib.rs"
+# cdylib for the wasm build, rlib for the native binary (as cog-ecg-scope).
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "cog-virtual-pad-out"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0"
+
+# The cogbus is a Unix socket (ADR-122); it does not exist on Windows, where the cog reads
+# JSON lines on stdin only. bus.rs is the same file the asr cog carries.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The virtual device exists only on Windows, behind the ViGEmBus driver. ViGEmBus is retired
+# (see ADR-192); the crate is used behind the `VirtualPad` trait so another backend can
+# replace it. Approved for this cog only; nothing is added to the workspace.
+[target.'cfg(windows)'.dependencies]
+vigem-client = "0.1.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The wasm build of the library (wasm32-unknown-unknown), as the workspace profile of the same name.
+[profile.release-wasm]
+inherits = "release"
+opt-level = "z"
