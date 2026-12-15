@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::cursor::{CursorFile, CursorState};
 use crate::error::RingError;
+use crate::format::{SLOT_HEADER, record_bytes};
 use crate::hook::hook;
 use crate::slots::{RecordLoc, RingConfig, SlotRing};
 use crate::storage::Storage;
@@ -23,17 +24,33 @@ pub const MAX_TOPIC: usize = 1024;
 const KEY_BYTES: usize = 8 + 8 + 2;
 
 /// What to do when an append finds every slot holding unpublished records.
+///
+/// A ring is full when the open slot cannot take the record and no slot is free. Slots are
+/// freed only when every record in them is at or below the cursor, so a ring can be full
+/// while holding fewer bytes than its capacity: each slot also wastes the space left at its
+/// end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum WhenFull {
-    /// Refuse the append with [`RingError::Full`]; the writer stops taking input.
+    /// Refuse the append with [`RingError::Full`]; the writer stops taking input. Nothing
+    /// is lost, and the append can be retried after [`OrderedRing::advance`] frees a slot.
     #[default]
     Backpressure,
     /// Retire the oldest slot, unpublished records and all, and count them as dropped.
+    ///
+    /// The unit of loss is a whole slot, so one append can drop many records. The count is
+    /// in [`Appended::dropped`] and [`Stats::dropped`]. Dropped records are gone for good,
+    /// committed or not. The cursor does not move, so positions skip over them; the
+    /// per-topic seqs are kept, so [`OrderedRing::append_keyed`] still refuses a redelivery
+    /// of a dropped message as a duplicate.
     DropOldest,
 }
 
-/// Settings of an ordered ring.
+/// Settings of an ordered ring. The defaults are 8 slots of 1 MiB with
+/// [`WhenFull::Backpressure`].
+///
+/// Reopen a ring with the config it was created with: a different `slot_bytes` is refused
+/// when the files are larger, and a different `slots` changes where recovery looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OrderedConfig {
     /// Slot count and size; the ring holds at most `slots × slot_bytes`.
@@ -42,7 +59,7 @@ pub struct OrderedConfig {
     pub when_full: WhenFull,
 }
 
-/// One record of the ordered ring.
+/// One record of the ordered ring, as handed back by a read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// Ring-wide position, from 1.
@@ -106,6 +123,15 @@ struct Meta {
 }
 
 /// A durable, ordered ring for one writer, over any [`Storage`].
+///
+/// The usual cycle is [`append`](Self::append) or [`append_keyed`](Self::append_keyed) for
+/// each incoming record, one [`commit`](Self::commit) for the batch, an acknowledgement to
+/// the sender, then [`unpublished`](Self::unpublished) to read, a delivery, and
+/// [`advance`](Self::advance) to release. [`pump`](Self::pump) wraps the last three.
+///
+/// Use a ring from one thread at a time, and keep one
+/// writer per directory (`FileStorage` enforces that). It is `Send`
+/// when its storage is.
 #[derive(Debug)]
 pub struct OrderedRing<S> {
     ring: SlotRing<S>,
@@ -205,6 +231,8 @@ impl<S: Storage> OrderedRing<S> {
     pub fn with_storage(store: S, cfg: OrderedConfig) -> Result<Self, RingError> {
         let (mut ring, found) = SlotRing::with_storage(store, cfg.ring)?;
         let (cursor_file, mut state) = CursorFile::open(ring.storage_mut())?;
+        // The cursor files may have just been created; make their directory entries durable.
+        ring.storage_mut().sync_created()?;
         let mut pending = VecDeque::new();
         let mut slot_max: BTreeMap<usize, u64> = BTreeMap::new();
         let mut head = state.pos;
@@ -251,12 +279,15 @@ impl<S: Storage> OrderedRing<S> {
     }
 
     /// Appends `body` under `topic` with the topic's next seq. Not durable until
-    /// [`commit`](Self::commit).
+    /// [`commit`](Self::commit), and not visible to [`unpublished`](Self::unpublished)
+    /// until then.
     ///
     /// # Errors
     ///
-    /// [`RingError::Full`] under backpressure, [`RingError::TooLarge`],
-    /// [`RingError::TopicTooLong`], or a slot-file error.
+    /// [`RingError::Full`] under backpressure, [`RingError::TooLarge`] when the record
+    /// cannot fit an empty slot (checked first, so it never costs a slot),
+    /// [`RingError::TopicTooLong`], [`RingError::Poisoned`] after a failed fsync, or a
+    /// slot-file error.
     pub fn append(&mut self, topic: &str, body: &[u8]) -> Result<Appended, RingError> {
         let seq = self.topics.get(topic).copied().unwrap_or(0) + 1;
         self.store(topic, seq, body)
@@ -264,6 +295,12 @@ impl<S: Storage> OrderedRing<S> {
 
     /// Appends `body` under `topic` with a caller-given `seq`, refusing a seq the topic
     /// already passed. A sink uses this to drop redelivered messages by their key.
+    ///
+    /// The check is `seq <= last seq of the topic`, so it also refuses a message that
+    /// arrives late after a higher seq was stored: keyed append assumes a sender that
+    /// numbers its messages in order. Seqs need not be contiguous. The last seq of a topic
+    /// survives restarts, with one exception: a seq whose record was appended but never
+    /// committed is forgotten by a crash and may be used again.
     ///
     /// # Errors
     ///
@@ -282,6 +319,14 @@ impl<S: Storage> OrderedRing<S> {
         }
         let pos = self.head + 1;
         let data = encode(pos, seq, topic, body);
+        // Refuse a record no slot can hold before the full-ring policy retires anything
+        // for it: retrying cannot help, so it is not `Full`, and it must not cost a slot.
+        if SLOT_HEADER + record_bytes(data.len() as u64) > self.ring.config().slot_bytes {
+            return Err(RingError::TooLarge {
+                len: record_bytes(data.len() as u64),
+                slot_bytes: self.ring.config().slot_bytes,
+            });
+        }
         let mut dropped = 0;
         while !self.ring.has_room(data.len() as u64) {
             match self.when_full {
@@ -326,7 +371,9 @@ impl<S: Storage> OrderedRing<S> {
     /// Group commit: makes every record appended so far durable with one fsync per
     /// touched slot. Acknowledge writers only after this returns.
     ///
-    /// Returns the durable head position.
+    /// Returns the durable head position. Calling it with nothing to commit costs nothing.
+    /// Committing many appends at once is the way to get throughput: the cost is the fsync,
+    /// not the record.
     ///
     /// # Errors
     ///
@@ -349,7 +396,9 @@ impl<S: Storage> OrderedRing<S> {
     ///
     /// # Errors
     ///
-    /// [`RingError::Gone`] if a record vanished (a bug), or a read error.
+    /// [`RingError::Gone`] if a record vanished (a bug), or a read error. A record that no
+    /// longer matches its hash (the disk changed under the ring) is reported as
+    /// [`RingError::Gone`], not returned.
     pub fn unpublished(&self, max: usize) -> Result<Vec<Entry>, RingError> {
         self.pending
             .iter()
@@ -428,6 +477,11 @@ impl<S: Storage> OrderedRing<S> {
     /// Moves the cursor to `pos` durably: every entry at or below it counts as published
     /// and will not be returned again, even after a crash. Retires covered slots.
     ///
+    /// The cursor is ring-wide. `pos` releases every entry at or below it, on every topic,
+    /// so it must not be past an entry that is still unhandled. To put an entry back at the
+    /// end of the queue, append the copy, [`commit`](Self::commit), and only then advance
+    /// past the original; see the consumer guide.
+    ///
     /// # Errors
     ///
     /// [`RingError::CursorRange`] when `pos` is behind the cursor or past the durable head;
@@ -478,12 +532,13 @@ impl<S: Storage> OrderedRing<S> {
         Ok(())
     }
 
-    /// Position of the cursor: everything at or below it is published.
+    /// Position of the cursor: everything at or below it is published. 0 before the first
+    /// [`advance`](Self::advance).
     pub fn cursor(&self) -> u64 {
         self.state.pos
     }
 
-    /// Position of the last append.
+    /// Position of the last append, committed or not. 0 on a new ring.
     pub fn head(&self) -> u64 {
         self.head
     }
@@ -498,7 +553,8 @@ impl<S: Storage> OrderedRing<S> {
         self.topics.get(topic).copied()
     }
 
-    /// Entries appended and not yet published (committed or not).
+    /// Entries appended and not yet published (committed or not). Compare it with the
+    /// ring's capacity to decide when to slow a producer down before the ring is full.
     pub fn backlog(&self) -> usize {
         self.pending.len()
     }

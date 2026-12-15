@@ -375,3 +375,74 @@ fn committed_after_reads_ahead_without_moving_the_cursor() {
     );
     assert_eq!(r.cursor(), 3);
 }
+
+#[test]
+fn a_reused_slot_never_resurrects_records_of_its_earlier_life() {
+    // Run 1 fills slot 0 with records of one size and publishes them all. Run 2 only
+    // opens, which retires the slot (its header is zeroed). Run 3 writes fewer records of
+    // the same size, so its tail lands on a record boundary of run 1. If run 3 reused run
+    // 1's generation number, run 1's leftover records would validate and be read back
+    // after the new ones.
+    let d = tempfile::tempdir().expect("tempdir");
+    {
+        let mut r = OrderedRing::open(d.path(), small()).expect("open");
+        for i in 0..10u32 {
+            r.append("t/a", &i.to_le_bytes()).expect("append");
+        }
+        r.commit().expect("commit");
+        r.advance(10).expect("advance");
+    }
+    drop(OrderedRing::open(d.path(), small()).expect("reopen 1"));
+    {
+        let mut r = OrderedRing::open(d.path(), small()).expect("reopen 2");
+        for i in 10..14u32 {
+            r.append("t/a", &i.to_le_bytes()).expect("append");
+        }
+        r.commit().expect("commit");
+    }
+    let r = OrderedRing::open(d.path(), small()).expect("reopen 3");
+    assert_eq!(positions(&r), vec![11, 12, 13, 14]);
+}
+
+#[test]
+fn an_oversized_record_is_too_large_even_when_the_ring_is_full_and_drops_nothing() {
+    for when_full in [WhenFull::Backpressure, WhenFull::DropOldest] {
+        let d = tempfile::tempdir().expect("tempdir");
+        let mut r = OrderedRing::open(d.path(), cfg(2, 4096, when_full)).expect("open");
+        // Fill every slot with unpublished records: until the ring is full (backpressure)
+        // or has dropped once (drop-oldest).
+        loop {
+            match r.append("t/a", &[1u8; 200]) {
+                Ok(a) if a.dropped > 0 => break,
+                Ok(_) => {}
+                Err(RingError::Full) => break,
+                Err(e) => panic!("unexpected {e:?}"),
+            }
+        }
+        r.commit().expect("commit");
+        let (backlog, dropped) = (r.backlog(), r.stats().dropped);
+        let err = r.append("t/a", &[0u8; 5000]);
+        assert!(
+            matches!(err, Err(RingError::TooLarge { .. })),
+            "{when_full:?}: {err:?}"
+        );
+        assert_eq!(r.backlog(), backlog, "{when_full:?}: nothing was retired");
+        assert_eq!(
+            r.stats().dropped,
+            dropped,
+            "{when_full:?}: nothing was dropped"
+        );
+    }
+}
+
+#[test]
+fn a_second_writer_on_the_same_directory_is_refused_until_the_first_is_gone() {
+    let d = tempfile::tempdir().expect("tempdir");
+    let first = OrderedRing::open(d.path(), small()).expect("open");
+    match OrderedRing::open(d.path(), small()) {
+        Err(RingError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock),
+        other => panic!("second writer: {:?}", other.map(|_| ())),
+    }
+    drop(first);
+    OrderedRing::open(d.path(), small()).expect("reopen after the first writer is gone");
+}

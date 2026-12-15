@@ -1,7 +1,7 @@
 //! Where a ring keeps its bytes.
 //!
 //! A ring is a few fixed files: `slots` slot files and two cursor copies. [`Storage`] is the
-//! positional I/O the ring needs on them. [`FileStorage`] (Unix) keeps them in a directory
+//! positional I/O the ring needs on them. `FileStorage` (Unix) keeps them in a directory
 //! and makes them durable with fsync. [`MemoryStorage`] keeps them in memory, for tests and
 //! for wasm hosts, which persist [`MemoryStorage::files`] themselves.
 
@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::io;
 
 /// One file of a ring.
+///
+/// A ring uses `Slot(0)` to `Slot(slots - 1)` and `Cursor(0)` and `Cursor(1)`. Any other
+/// cursor number names the second copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileId {
     /// Slot file `i`.
@@ -31,6 +34,24 @@ impl FileId {
 
 /// Positional I/O on a ring's files. A file opened with [`open`](Storage::open) exists from
 /// then on; writes past its end extend it.
+///
+/// This is the whole contract between the ring and a disk. Implement it to put a ring on
+/// something other than a Unix directory (a Windows file, a database blob, browser
+/// storage). The ring's durability claims rest on these rules:
+///
+/// - After [`sync`](Storage::sync) returns `Ok`, every earlier write to that file survives
+///   a crash. If the backend cannot promise that, the ring cannot either.
+/// - A failed `sync` is final for that ring: the ring stops writing until it is reopened.
+///   Do not retry inside the backend and report success, because a retry after a failed
+///   fsync can succeed without the data being on disk.
+/// - [`sync_created`](Storage::sync_created) makes the existence of new files durable. A
+///   file system that needs a directory fsync for that does it here.
+/// - Reads see earlier writes of the same instance, durable or not.
+/// - One backend instance has one writer. Refuse a second one on the same files, as
+///   `FileStorage` does with a lock file.
+///
+/// The ring never writes two files at once and does not rely on the order in which
+/// unsynced writes reach the disk.
 pub trait Storage {
     /// Opens `id`, creating it empty if missing, and returns its length.
     ///
@@ -154,24 +175,52 @@ mod file {
 
     use super::{FileId, Storage};
 
+    /// Name of the file that holds the writer lock in a ring directory.
+    const LOCK_FILE: &str = "writer.lock";
+
     /// A ring in a directory: one file per [`FileId`], fsynced on [`Storage::sync`].
+    ///
+    /// Holds an exclusive advisory lock on `writer.lock` in the directory for as long as
+    /// it lives, so a second writer on the same directory is refused instead of
+    /// corrupting the ring.
     #[derive(Debug)]
     pub struct FileStorage {
         dir: PathBuf,
         files: BTreeMap<FileId, File>,
+        /// Held for its lock; the lock goes when the file is closed.
+        _lock: File,
     }
 
     impl FileStorage {
-        /// Uses `dir`, creating it if needed.
+        /// Uses `dir`, creating it if needed, and takes the writer lock on it.
         ///
         /// # Errors
-        /// When the directory cannot be created.
+        /// When the directory cannot be created, or the lock file cannot be opened. With
+        /// [`io::ErrorKind::WouldBlock`] when another writer, in this process or another,
+        /// holds the lock; the lock goes with the process, so a crash never leaves it held.
         pub fn new(dir: impl AsRef<Path>) -> io::Result<Self> {
             let dir = dir.as_ref().to_path_buf();
             std::fs::create_dir_all(&dir)?;
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join(LOCK_FILE))?;
+            lock.try_lock().map_err(|e| match e {
+                std::fs::TryLockError::WouldBlock => io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!(
+                        "ring directory {} is in use by another writer",
+                        dir.display()
+                    ),
+                ),
+                std::fs::TryLockError::Error(e) => e,
+            })?;
             Ok(Self {
                 dir,
                 files: BTreeMap::new(),
+                _lock: lock,
             })
         }
 

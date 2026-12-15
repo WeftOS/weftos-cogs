@@ -1,10 +1,12 @@
 //! The ring core: preallocated slot files, append, group fsync and retirement.
 //!
 //! A ring is `slots` files of `slot_bytes` each, written with real zeros at creation so a
-//! later write never extends a file. The files live in a [`Storage`]. One slot is open for appends at a time; when the next
-//! record does not fit, the open slot is fsynced and sealed and the next free slot opens
-//! with a fresh generation. A slot is reused only after [`SlotRing::retire`] zeroed and
-//! fsynced its header, so nothing in it can be read back afterwards.
+//! later write never extends a file. The files live in a [`Storage`]. One slot is open for
+//! appends at a time; when the next record does not fit, the open slot is fsynced and
+//! sealed and the next free slot opens with a fresh generation. A slot is reused only
+//! after [`SlotRing::retire`] rewrote and fsynced its header, so nothing in it can be read
+//! back afterwards. The rewritten header keeps the slot's last generation so that a number
+//! is never handed out twice, even across restarts.
 //!
 //! Sealing fsyncs the slot before the next one opens, so after a crash a later slot holds
 //! records only if every earlier slot's records are intact: recovered records form a
@@ -12,7 +14,8 @@
 
 use crate::error::RingError;
 use crate::format::{
-    RECORD_HEADER, SLOT_HEADER, encode_record, read_record, record_bytes, scan_slot, slot_header,
+    RECORD_HEADER, SLOT_HEADER, encode_record, read_record, record_bytes, retired_header,
+    scan_slot, slot_header,
 };
 use crate::storage::{FileId, Storage};
 
@@ -159,7 +162,9 @@ impl<S: Storage> SlotRing<S> {
                 created = true;
             }
             let scan = scan_slot(&store, id, cfg.slot_bytes)?;
-            max_generation = max_generation.max(scan.generation);
+            max_generation = max_generation
+                .max(scan.generation)
+                .max(scan.retired_generation);
             let mut slot = Slot {
                 state: SlotState::Free,
                 generation: 0,
@@ -277,6 +282,10 @@ impl<S: Storage> SlotRing<S> {
         slot.used = SLOT_HEADER;
         slot.dirty = true;
         self.current = Some(i);
+        // Make the header durable before any record follows it. A record that survives a
+        // crash then always sits under the header it was written for, and the generation
+        // is on disk before another open can count past it.
+        self.sync_slot(i)?;
         Ok(i)
     }
 
@@ -343,8 +352,8 @@ impl<S: Storage> SlotRing<S> {
         )?)
     }
 
-    /// Retires a slot: zeroes and fsyncs its header so none of its records can be
-    /// recovered, then frees it. Retiring the open slot closes it.
+    /// Retires a slot: rewrites and fsyncs its header (no records, last generation kept) so
+    /// none of its records can be recovered, then frees it. Retiring the open slot closes it.
     ///
     /// # Errors
     ///
@@ -360,8 +369,9 @@ impl<S: Storage> SlotRing<S> {
         if self.current == Some(slot) {
             self.current = None;
         }
+        let last = self.slots[slot].generation;
         self.store
-            .write_at(FileId::Slot(slot), &[0u8; SLOT_HEADER as usize], 0)?;
+            .write_at(FileId::Slot(slot), &retired_header(last), 0)?;
         self.slots[slot].dirty = true;
         self.sync_slot(slot)?;
         let s = &mut self.slots[slot];
