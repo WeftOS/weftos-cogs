@@ -127,3 +127,32 @@ fn once_and_the_data_dir_default() {
         Ok(Command::Manifest)
     );
 }
+
+#[test]
+fn intake_without_an_endpoint_is_refused_and_an_explicit_one_is_taken_as_given() {
+    // No --listen: there is no default bind.
+    let e = err("--mode intake --out fleet.raw/x --schema senml.v1 --dir /d");
+    assert!(e.contains("no endpoint") && e.contains("placement"), "{e}");
+    // An empty --listen is what a host passes for an unset field; it is the same refusal.
+    let empty: Vec<String> = "--mode intake --out fleet.raw/x --schema senml.v1 --dir /d --listen"
+        .split_whitespace()
+        .map(str::to_owned)
+        .chain([String::new()])
+        .collect();
+    let e = parse_args(&empty, Env::default()).expect_err("an empty endpoint");
+    assert!(e.contains("no endpoint"), "{e}");
+    // An explicit endpoint is used exactly as given, whatever the address.
+    for addr in ["127.0.0.1:7100", "10.1.2.3:9000", "[::1]:0"] {
+        let c = run(&format!(
+            "--mode intake --listen {addr} --out fleet.raw/x --schema senml.v1 --dir /d"
+        ));
+        assert_eq!(
+            c.mode,
+            Mode::Intake {
+                listen: addr.into()
+            }
+        );
+    }
+    // Relay and output never need one.
+    run("--mode relay --in fleet.raw/* --out fleet.state/x --schema senml.v1 --dir /d");
+}

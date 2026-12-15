@@ -28,8 +28,8 @@ cli_arg = "--mode"
 [config.listen]
 type = "string"
 label = "Listen address"
-description = "Intake only: HOST:PORT of the NDJSON endpoint"
-default = "0.0.0.0:7100"
+description = "Intake only: HOST:PORT of the NDJSON endpoint. No default: the placement config supplies the endpoint, and intake refuses to start without one"
+default = ""
 cli_arg = "--listen"
 
 [config.input]

@@ -1,8 +1,10 @@
 //! cog-ring: durable buffer in front of or behind another cog (see `--help`).
 //!
-//!   cog-ring --mode intake --listen 0.0.0.0:7100 --out fleet.raw/ring-in --schema senml.v1
+//!   cog-ring --mode intake --listen HOST:PORT --out fleet.raw/ring-in --schema senml.v1
 //!   cog-ring --mode output --in fleet.state/gw --out fleet.durable --schema senml.v1
 //!   cog-ring --once
+//!
+//! Intake binds nothing unless `--listen` is given: the placement supplies the endpoint.
 //!
 //! One process owns a ring directory: it holds an exclusive lock on `ring.lock` there
 //! while it runs, and `--once` reads `status.json` and that lock.

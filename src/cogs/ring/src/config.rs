@@ -180,7 +180,8 @@ usage: cog-ring --mode intake|relay|output --out KIND[/SOURCE] --schema SCHEMA [
        cog-ring --once [--dir DIR] | --version | --manifest\n\
 \n\
   intake   own the TCP endpoint: one JSON object per line, answered 'ok <seq>' once on disk,\n\
-           'busy' when full, 'bad' when not JSON\n\
+           'busy' when full, 'bad' when not JSON. --listen is required and has no default:\n\
+           the endpoint and its authentication come from the placement\n\
   relay    read --in from the bus and hold it for the cog that reads --out\n\
   output   read the protected cog's output (--in) and re-serve it on --out\n\
 \n\
@@ -347,7 +348,10 @@ pub fn parse_args(args: &[String], env: Env) -> Result<Command, String> {
                 return Err("--in is for relay and output; intake uses --listen".into());
             }
             Mode::Intake {
-                listen: listen.ok_or("intake needs --listen HOST:PORT")?,
+                listen: listen.ok_or(
+                    "intake has no endpoint: --listen HOST:PORT must be supplied by the placement \
+                     config (this cog binds no default address)",
+                )?,
             }
         }
         m @ ("relay" | "output") => {
