@@ -468,6 +468,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cog-ring-core"
+version = "0.8.3"
+dependencies = [
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cog-sensor-sources"
 version = "0.1.1"
 dependencies = [
