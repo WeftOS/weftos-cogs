@@ -3,6 +3,7 @@ resolver = "2"
 exclude = ["src/cogs/*"]
 members = [
     "crates/cog-sensor-sources",
+    "crates/cog-ring-core",
     "crates/cog-companion",
     "crates/cog-host",
     "crates/cog-manager",

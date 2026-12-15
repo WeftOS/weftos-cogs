@@ -52,7 +52,11 @@ ADR001_PROFILE = {  # key -> accepted values
     "strip": {True, "symbols"},
 }
 DISCOURAGED_DEPS = {"tokio", "reqwest", "hyper", "clap"}
-SHARED_CRATE_PATH = "../../../crates/cog-sensor-sources"
+# Path dependencies a cog may take under --strict-portable: shared crates in this repo.
+SHARED_CRATE_PATHS = (
+    "../../../crates/cog-sensor-sources",
+    "../../../crates/cog-ring-core",
+)
 # cogs#64: the eight release-registry fields no cog.toml declares.
 REGISTRY_FIELDS = [
     "packaging", "deploymentDriver", "tenancyMode", "statePolicy",
@@ -381,9 +385,9 @@ def lint_cog(root: Path, cog_dir: Path, strict_portable: bool, stats: dict) -> l
                 if strict_portable and isinstance(spec, dict):
                     if spec.get("workspace") is True:
                         add("P001", "error", cargo_path, toml_line(cargo_text, f"[{table}]", dep), f"{dep} uses workspace inheritance")
-                    elif "path" in spec and spec["path"] != SHARED_CRATE_PATH:
+                    elif "path" in spec and spec["path"] not in SHARED_CRATE_PATHS:
                         add("P001", "error", cargo_path, toml_line(cargo_text, f"[{table}]", dep),
-                            f"{dep} path {spec['path']!r} is outside {SHARED_CRATE_PATH}")
+                            f"{dep} path {spec['path']!r} is outside {', '.join(SHARED_CRATE_PATHS)}")
         if strict_portable and any(v == {"workspace": True} or (isinstance(v, dict) and v.get("workspace") is True) for v in pkg.values()):
             add("P001", "error", cargo_path, toml_line(cargo_text, "[package]"), "[package] uses workspace inheritance")
     return out

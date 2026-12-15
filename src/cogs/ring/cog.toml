@@ -1,0 +1,155 @@
+[cog]
+id = "ring"
+name = "Durable Ring"
+version = "0.1.0"
+category = "network"
+description = "A durable buffer to put in front of a cog's input or behind its output, with no change to that cog. Every message goes to disk (hashed records, group fsync) before it is acknowledged or passed on; a durable cursor marks what is delivered, and after a restart, or when a reader drops, the ring replays from that cursor. Bodies are passed through unchanged. Intake mode owns a TCP endpoint (one JSON object per line, answered once on disk); relay mode reads an upstream topic; output mode re-serves a cog's output. It publishes only while its out topic has readers."
+binary = "cog-ring"
+hardware_requirement = ["pi-zero-2w", "v0-appliance"]
+# Codex 8.1. Intake owns a TCP NDJSON endpoint; relay and output are transforms.
+direction = "both"
+# interfaces: src/intake.rs: TCP listen only (intake mode) and src/bus.rs: cogbus client; no device opened
+interfaces = ["none"]
+
+# One package per edge. ADR-100 fixes [[inputs]] and [[outputs]] in the signed manifest, so
+# the topics below are the ones this package may use; pack the same binary with another
+# cog.toml for another edge, and pass the same topics on the command line (--in, --out,
+# --schema). This one is the intake edge of the fleet chain: NDJSON in, fleet.raw out.
+
+[config]
+
+[config.mode]
+type = "string"
+label = "Mode"
+description = "intake (own the TCP endpoint), relay (read --in from the bus) or output (re-serve a cog's output read from --in)"
+default = "intake"
+cli_arg = "--mode"
+
+[config.listen]
+type = "string"
+label = "Listen address"
+description = "Intake only: HOST:PORT of the NDJSON endpoint. No default: the placement config supplies the endpoint, and intake refuses to start without one"
+default = ""
+cli_arg = "--listen"
+
+[config.input]
+type = "string"
+label = "Input topic"
+description = "Relay and output only: kind/source or kind/* to read"
+default = ""
+cli_arg = "--in"
+
+[config.out]
+type = "string"
+label = "Output topic"
+description = "kind/source to publish on, or kind alone to keep each message's source id"
+default = "fleet.raw/ring-in"
+cli_arg = "--out"
+
+[config.schema]
+type = "string"
+label = "Schema"
+description = "Schema id of the messages; bodies are passed through unchanged"
+default = "senml.v1"
+cli_arg = "--schema"
+
+[config.key_field]
+type = "string"
+label = "Source field"
+description = "Intake only: JSON field whose string value becomes the source id"
+default = ""
+cli_arg = "--key-field"
+advanced = true
+
+[config.slots]
+type = "integer"
+label = "Slots"
+description = "Slot files in the ring; the ring holds slots x slot size"
+default = 8
+min = 2
+max = 4096
+cli_arg = "--slots"
+advanced = true
+
+[config.slot_kib]
+type = "integer"
+label = "Slot size"
+description = "KiB per slot file"
+default = 1024
+min = 4
+max = 1048576
+unit = "KiB"
+cli_arg = "--slot-kib"
+advanced = true
+
+[config.when_full]
+type = "string"
+label = "When full"
+description = "backpressure (intake answers busy) or drop-oldest (counted); output mode defaults to drop-oldest"
+default = "backpressure"
+cli_arg = "--when-full"
+advanced = true
+
+[config.min_readers]
+type = "integer"
+label = "Readers needed"
+description = "Readers the output topic needs before the ring publishes; raise it by one when a node sink also reads the kind"
+default = 1
+min = 1
+max = 1024
+cli_arg = "--min-readers"
+advanced = true
+
+[config.require]
+type = "string"
+label = "Also require"
+description = "A topic further down the chain that must also have a reader (for example the protected cog's output)"
+default = ""
+cli_arg = "--require"
+advanced = true
+
+[config.hold_ms]
+type = "integer"
+label = "Hold time"
+description = "How long a published message stays replayable before the cursor passes it; at least 4 x the poll time"
+default = 2000
+min = 0
+max = 3600000
+unit = "ms"
+cli_arg = "--hold-ms"
+advanced = true
+
+[config.interval]
+type = "integer"
+label = "Health interval"
+description = "Seconds between health lines and telemetry readings"
+default = 5
+min = 1
+max = 3600
+unit = "seconds"
+cli_arg = "--interval"
+
+[config.name]
+type = "string"
+label = "Name"
+description = "Source id of the ring's telemetry: telemetry/<name>"
+default = "ring0"
+cli_arg = "--name"
+advanced = true
+
+[[outputs]]
+topic = "fleet.raw"
+schema = "senml.v1"
+class = "reading"
+rate = "as messages arrive, held while the topic has no reader"
+
+[[outputs]]
+topic = "telemetry"
+schema = "telemetry.v1"
+class = "reading"
+rate = "every health interval"
+
+[console]
+allowed_commands = ["--help", "--once"]
+max_runtime_secs = 15
+output_limit_bytes = 65536

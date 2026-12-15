@@ -55,6 +55,17 @@ cogbus topic, which stays on the node until an operator exposes it. See the
 | `bridge` | — | receives remote nodes' readings into the Seed store |
 | `catalog` | — | the on-Seed hardware catalog app |
 
+## Durable ring
+
+`crates/cog-ring-core` is a durable, ordered ring buffer on preallocated files: keyed append,
+group commit, a durable cursor, replay after a restart, and a bounded size with backpressure
+or drop-oldest. The ring cog (`src/cogs/ring`) puts it in front of or behind another cog.
+
+- [Crate README](crates/cog-ring-core/README.md): guarantees, quick start, the `Storage` trait
+- [Design, format, crash model and operation](docs/guides/durable-ring.md)
+- [How a host uses it](docs/guides/durable-ring-consumer.md), with a worked example
+- [The ring cog](docs/cogs/ring.md) and [ADR-197](docs/adrs/ADR-197-ring.md)
+
 ## Build
 
 ```sh
