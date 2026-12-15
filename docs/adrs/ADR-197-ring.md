@@ -28,7 +28,7 @@ A search of the decision store for earlier records on this topic returned nothin
 - A producer or a consumer can crash or be replaced without losing what the ring acknowledged. It can see a message twice, and has to key its work on something in the record.
 - The ring's disk use is fixed at `slots x slot_bytes` from the first start.
 - The kill tests use SIGKILL. They do not prove behaviour under power loss.
-- The intake endpoint has no authentication and listens on `0.0.0.0:7100` by default.
+- The cog has no default bind address. Intake opens a listener only when its placement config supplies an endpoint, and refuses to start without one. The endpoint and its authentication are to be defined by the mesh placement (ADR-099, linked from `docs/platform-contracts/README.md`) and governed by the governance layer; that integration (ADR-122 section 15 is the broker-side predecessor) is the next step and is not built. Until it is, the cog does no authentication and treats every accepted connection as allowed to append.
 - One ring per bot and kind costs disk and file descriptors; sizes have to be chosen per ring.
 - The `[[inputs]]` and `[[outputs]]` of a cog are fixed in the signed `cog.toml` (WeftOS ADR-100), so each edge is its own package of the same binary. A place-time topic parameter would need an amendment to that ADR.
 

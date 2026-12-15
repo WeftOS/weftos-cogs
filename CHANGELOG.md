@@ -11,6 +11,8 @@ Durable ring:
 - New cog `ring` (ADR-197): a durable buffer in front of or behind another cog, with a TCP intake, relay and output modes, and a gate on reader counts. See `docs/cogs/ring.md`.
 - Fixed before release: a slot retired and reopened after two restarts could reuse a generation number, so old records that lined up on a record boundary were read back and the ring refused to open. A retired slot now keeps its last generation, and a new slot header is fsynced before records follow it.
 - Fixed before release: a record too large for any slot was reported as `Full`, and under `DropOldest` it first dropped a slot. It is now `TooLarge` and costs nothing.
+- The ring cog's intake has no default bind address. It listens only on an endpoint its placement config supplies (`--listen`), and refuses to start without one. Authentication of its clients is left to the mesh placement and the governance layer, which are not wired yet.
+- `cog_lint.py --strict-portable` also allows `../../../crates/cog-ring-core` as a shared path dependency.
 - `FileStorage` takes an exclusive lock on `writer.lock`, so a second writer on one directory is refused with `WouldBlock`.
 - The kill tests use SIGKILL; they do not prove behaviour under power loss.
 

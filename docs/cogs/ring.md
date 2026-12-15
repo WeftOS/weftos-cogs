@@ -46,9 +46,34 @@ loses a connection before reading `ok` must send the line again: that is a possi
 duplicate, because the ring stored it and the client did not hear. The intake does not
 dedupe; the consumer downstream has to.
 
-The endpoint does no authentication, and the default listen address is `0.0.0.0:7100`. Set
-`--listen` to a loopback or a private interface unless the network in front of it is
-trusted.
+#### The endpoint is supplied by the placement
+
+The cog has no default bind address. Intake opens a listener only when `--listen HOST:PORT`
+is given, and with no endpoint (or an empty one, which is what a host passes for an unset
+field) it exits with status 2 and the message `intake has no endpoint`, before it creates
+the ring directory. Relay and output modes are not affected: they use the bus and open no
+listener.
+
+The cog itself does no authentication. The intended arrangement is that the endpoint and
+whatever authenticates its clients come from the mesh placement of the cog, and are
+governed by the governance layer, not chosen in the cog. Placement is a WeftOS decision
+(ADR-099, linked from `docs/platform-contracts/README.md`; this repository does not
+re-decide it), and the broker side is ADR-122 section 15 in the WeftOS repository.
+
+What the cog expects today is only this contract:
+
+- `--listen` receives one `HOST:PORT` string, taken exactly as given and bound once at
+  start. The cog does not read it from anywhere else and does not rebind.
+- Authentication, if any, happens before the connection reaches the cog (for example in the
+  network path the placement sets up). The cog treats every connection it accepts as
+  allowed to append to its ring.
+
+The mesh and governance integration is the next step, and it is not built. It would need:
+a way for the placement to hand the cog its endpoint as a config value at place time (the
+`[config.listen]` field in `cog.toml` already carries it, with an empty default); a rule in
+the governance layer for who may open an endpoint and who may connect; and a decision on
+whether the placement or the cog terminates authentication. Until then, a hand-run intake
+must be given an endpoint on a network the operator trusts.
 
 ### Relay and output
 
@@ -80,7 +105,7 @@ batches (`--batch`) so that it does not overrun a reader queue.
 ## Running it
 
 ```text
-cog-ring --mode intake --listen 127.0.0.1:7100 --out fleet.raw/ring-in --schema senml.v1
+cog-ring --mode intake --listen <endpoint from the placement> --out fleet.raw/ring-in --schema senml.v1
 cog-ring --mode output --in fleet.state/gw --out fleet.durable --schema senml.v1
 cog-ring --once --dir <ring-dir>
 ```

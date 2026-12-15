@@ -10,30 +10,45 @@ chapter is `docs/guides/durable-ring-consumer.md`, the cog guide is `docs/cogs/r
 and the decision record is `docs/adrs/ADR-197-ring.md`. The WeftOS-side predecessor is
 ADR-122 section 15 in the WeftOS repository (`docs/adrs/` there).
 
-## Owner decisions needed before merge
+## Owner decisions (answered 2026-12-15)
 
-1. **P001 in `scripts/gate.sh` step 6.** `cog_lint.py --strict-portable` rejects the ring
-   cog: `src/cogs/ring/Cargo.toml:24` depends on `cog-ring-core` by path
-   (`../../../crates/cog-ring-core`), and the lint allows only one shared path,
-   `../../../crates/cog-sensor-sources` (`scripts/cog_lint.py`, constant near line 55,
-   check near line 384). Changing lint policy is the owner's call, so it was not changed.
-   Options: (a) allow a second shared path for `cog-ring-core` (a set of allowed paths);
-   (b) vendor the crate into the cog; (c) merge anyway and run the gate with
-   `--skip P001` for this cog. With `--skip P001` the lint reports 0 errors, 0 warnings.
-2. **ADR number.** ADR-197 was chosen because 190 to 196 are used on other branches. Renumber
-   freely; the cog doc and the ADR cross-refer by file name, so update both.
-3. **Intake listen address.** The ring cog's intake mode listens on `0.0.0.0:7100` by
-   default and is unauthenticated. This is documented in `docs/cogs/ring.md`. Decide
-   whether the default should be loopback.
-4. **`hardware_requirement`.** Set to `["pi-zero-2w", "v0-appliance"]`, copied from the
-   `bridge` cog, to satisfy lint L004. Confirm it.
-5. **Repository URL.** The workspace `repository` field says `weave-logic-ai/weftos-cogs`;
-   the `origin` remote and the README badges say `WeftOS/weftos-cogs`. Only matters for a
-   future publish.
+1. **P001: allow `cog-ring-core` as a shared path.** Done. In `scripts/cog_lint.py` the
+   single constant `SHARED_CRATE_PATH` (only `../../../crates/cog-sensor-sources`) became a
+   tuple `SHARED_CRATE_PATHS` with two entries, `../../../crates/cog-sensor-sources` and
+   `../../../crates/cog-ring-core`. The `--strict-portable` check now reports P001 only for
+   a path not in that tuple, and its message lists both. Nothing else in lint policy
+   changed: workspace inheritance is still rejected, and any other path is still rejected.
+   The lint has a test file directory (`tests/`), so `tests/test_cog_lint_portable.py` was
+   added: both shared crates pass, another path fails with a message naming both, and every
+   cog in this repository passes P001. `scripts/gate.sh` step 6 now passes without `--skip`.
+2. **Intake endpoint comes from the placement, no hard-coded bind.** Done in the cog. The
+   `[config.listen]` default in `cog.toml` is now empty (it was `0.0.0.0:7100`). Intake binds
+   only an endpoint it is given with `--listen`; with none, or an empty one, it exits with
+   status 2 and `intake has no endpoint: --listen HOST:PORT must be supplied by the
+   placement config (this cog binds no default address)`, before the ring directory is
+   created. Relay and output are unaffected. `docs/cogs/ring.md`,
+   `docs/guides/durable-ring.md` (new "The intake endpoint" section), ADR-197, and
+   CHANGELOG say that the endpoint and its authentication are to come from the mesh
+   placement (ADR-099, via `docs/platform-contracts/README.md`) and the governance layer
+   (ADR-122 section 15 is the broker-side predecessor). They describe the contract the cog
+   has today (one `HOST:PORT` taken as given, no authentication in the cog, every accepted
+   connection may append) and mark the mesh and governance integration as the next step,
+   with what it needs: a way to hand the endpoint over at place time, a governance rule for
+   who may open it and who may connect, and a decision on where authentication terminates.
+   No placement or governance API is invented. Tests: `src/cogs/ring/tests/config.rs`
+   (no endpoint or an empty one is refused; an explicit one is taken as given; relay needs
+   none) and `src/cogs/ring/tests/intake_endpoint.rs` (the real binary exits 2 with nothing
+   created when given no endpoint, and with an explicit loopback endpoint it listens and
+   answers `bad` to a non-JSON line).
+3. **ADR-197 and `hardware_requirement`:** accepted as they are.
+
+Still open, not blocking the merge: the repository URL mismatch (workspace says
+`weave-logic-ai/weftos-cogs`, `origin` says `WeftOS/weftos-cogs`), which matters only for a
+publish.
 
 ## What changed
 
-Four commits on top of `main`:
+Commits on top of `main` (the tip is in `git log`):
 
 | Commit | Subject |
 |---|---|
@@ -41,6 +56,9 @@ Four commits on top of `main`:
 | `40af8be` | feat(ring): add the ring cog, a durable buffer for a cog's input or output |
 | `ff770aa` | fix(ring-core): never reuse a slot generation, refuse oversize records first, lock the directory |
 | `0a1bb0d` | docs(ring): crate README, design and consumer guides, cog guide, ADR-197 |
+| `176f120` | docs(ring): finalize note with review table, checks run and owner merge steps |
+| `ed066cc` | build(lint): allow cog-ring-core as a shared path dependency under --strict-portable |
+| later | feat(ring): intake binds no default address; the placement supplies the endpoint |
 
 The history was rebuilt from the earlier "wip pre-CI" commit, so no commit says wip and none
 carries a Co-Authored-By trailer. The progress note is added in a later commit on top (see
@@ -91,23 +109,24 @@ Core crate (`cog-ring-core`), run on macOS (aarch64):
 | `cargo check -p cog-ring-core --locked --target x86_64-pc-windows-gnu` | exit 0 (compile only) |
 
 Ring cog (`src/cogs/ring`): fmt `--check` clean; clippy release with `-D warnings` exit 0;
-tests exit 0, 17 passed (unit 8, config 4, gate 5, lib 0).
+`cargo doc --no-deps` with `-D warnings` exit 0; tests exit 0, 20 passed (unit 8, config 5,
+gate 5, intake_endpoint 2, lib 0).
 
 Repo gate steps run by hand against the ring cog (system python3.9 lacks `tomllib`, so
 python 3.14 was put first on PATH):
 
-- unittest: 5 tests, OK.
-- `cog_lint.py --strict-portable --fail-on warning --skip P001`: 0 errors, 0 warnings, 30
-  infos. Without `--skip P001`: one error, P001 (see owner decision 1).
-- `check_contracts.py`: ok. Smoke (`--help`, `--once`): ok. `check_decision_ids.py`: ok.
-- `scripts/cross-build.sh ring` (armv7 and aarch64 in the repo's container image): exit 0.
+- unittest: 8 tests, OK (the 5 earlier plus 3 new lint tests).
+- `cog_lint.py --root . --strict-portable --fail-on warning` (no `--skip`, as `gate.sh`
+  step 6 runs it): exit 0, 30 cogs, 0 errors, 0 warnings, 30 infos. P001 passes.
+- `check_contracts.py`: ok. Smoke (`--help`, `--once`): ok. `check_decision_ids.py`: ok (all re-run after the owner answers).
+- `scripts/cross-build.sh ring` (armv7 and aarch64 in the repo's container image): exit 0, re-run after the intake change.
   `cog-ring-arm` is 535,696 bytes and `cog-ring-arm64` is 529,152 bytes, both under the 1 MB
   warning threshold.
 
 Linux: the same core tests, core clippy and cog tests were run inside an aarch64 Linux
 container on the macOS host. Core tests exit 0 with the same 42 passed (including the
 SIGKILL crash tests, which use `fork`-style child processes), clippy exit 0, cog tests exit 0
-with 17 passed.
+with 17 passed (before the intake change; not re-run in Linux after it).
 
 ## Review table (rust-review)
 
@@ -144,7 +163,7 @@ Edition 2024, MSRV 1.95. Clippy and tests were run.
 | 14 | `unpublished` returns `Gone` again on a bad record; no skip API | `ordered.rs` | Workaround: `advance` past it; documented |
 | 15 | Cursor file rewritten whole on each advance; cost grows with topic count | `ordered.rs` cursor | Fine for few topics |
 | 16 | No `#[must_use]` on getters | whole crate | clippy `must_use_candidate` |
-| 17 | Cog intake unauthenticated, listens on `0.0.0.0:7100` | `src/cogs/ring/cog.toml:32` | Owner decision 3 |
+| 17 | Cog intake does no authentication; the mesh and governance integration that supplies the endpoint and auth is not built | `src/cogs/ring/cog.toml:28` | Owner decision 2 (next step) |
 | 18 | `bus.rs` is 1263 lines, vendored client, `#![allow(dead_code)]`; `Map::new` trusts a broker-supplied length | `src/cogs/ring/src/bus.rs` | Bounds-check the length |
 | 19 | Relay mode drops bus input when the ring is full | `src/cogs/ring/src/main.rs` | Documented in `docs/cogs/ring.md` |
 | 20 | Only a root MIT `LICENSE`; crate declares MIT OR Apache-2.0 and ships no license files | `crates/cog-ring-core/Cargo.toml` | Needed for a publish |
@@ -202,9 +221,7 @@ Then take the merged commit for downstream use:
 git rev-parse main
 ```
 
-Resolve owner decision 1 (P001) before the pull request, or the repo gate on the pull
-request will fail for the ring cog. If CI only runs `scripts/cross-build.sh`, it will not
-see P001, but `scripts/gate.sh` will.
+P001 is resolved on the branch, so `scripts/gate.sh` step 6 passes for the ring cog.
 
 ## Dependency options for downstream consumers
 

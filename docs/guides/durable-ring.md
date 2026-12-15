@@ -356,6 +356,19 @@ Read these from `stats()` and the accessors: `backlog()`, `head()`, `cursor()`,
 `durable_head()`, `Stats::dropped`, `Stats::replayed`, `Stats::commits`. Alert on `dropped`
 rising, on `backlog` near capacity, and on `cursor` not moving while `head` does.
 
+### The intake endpoint
+
+`cog-ring-core` opens no sockets. The ring cog's intake mode does, and it has no default
+bind address: it listens only on the `--listen HOST:PORT` it is given, and with none it
+refuses to start (exit status 2, "intake has no endpoint"), before touching the ring
+directory. The endpoint and the authentication of its clients are meant to come from the
+mesh placement of the cog and to be governed by the governance layer (placement is
+ADR-099, see `docs/platform-contracts/README.md`; the broker-side decision is ADR-122
+section 15 in the WeftOS repository). The cog does no authentication of its own and
+trusts every connection it accepts. That integration is the next step and is not built;
+`docs/cogs/ring.md` lists what it needs. A host that embeds the core crate directly has no
+network surface from this crate at all.
+
 ### Backup and moving a ring
 
 Stop the writer and copy the whole directory. Do not copy a live ring file by file: the
