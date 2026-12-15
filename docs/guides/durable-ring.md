@@ -431,8 +431,10 @@ for it? Did anyone reduce `slots`? Did the reader call `advance` before handling
 ## What is not verified
 
 - **Power loss.** No power-cut test has been run. The kill tests use SIGKILL.
-- **Linux, other than the lane run recorded in the progress note.** The development and
-  gate runs are on macOS. See `docs/plans/ring-finalize-2026-12-15.md` for what ran where.
+- **Linux on real hardware.** The development and gate runs are on macOS. The tests also
+  passed once inside an aarch64 Linux container on that macOS host (the same test suite,
+  42 core tests and the cog tests). No run was made on a bare-metal Linux machine or on an
+  x86-64 host. See `docs/plans/ring-finalize-2026-12-15.md` for what ran where.
 - **fsync on network file systems.** Not tested. Do not put a ring on NFS.
 - **Large rings.** The tests use rings of a few KiB to a few MiB.
 - **Windows and WASI files.** There is no `FileStorage` for them. `MemoryStorage` and the
