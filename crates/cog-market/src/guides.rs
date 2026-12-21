@@ -30,6 +30,7 @@ pub const GUIDES: &[(&str, &str)] = &[
     ("sound-detect", include_str!("../catalog/guides/sound-detect.json")),
     ("spectrum", include_str!("../catalog/guides/spectrum.json")),
     ("tts", include_str!("../catalog/guides/tts.json")),
+    ("virtual-pad-out", include_str!("../catalog/guides/virtual-pad-out.json")),
     ("vision-detect", include_str!("../catalog/guides/vision-detect.json")),
     ("wake-word", include_str!("../catalog/guides/wake-word.json")),
 ];
