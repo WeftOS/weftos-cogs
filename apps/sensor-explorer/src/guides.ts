@@ -23,6 +23,7 @@ import sen0628Tof from "../../../crates/cog-market/catalog/guides/sen0628-tof.js
 import soundDetect from "../../../crates/cog-market/catalog/guides/sound-detect.json";
 import spectrum from "../../../crates/cog-market/catalog/guides/spectrum.json";
 import tts from "../../../crates/cog-market/catalog/guides/tts.json";
+import virtualPadOut from "../../../crates/cog-market/catalog/guides/virtual-pad-out.json";
 import visionDetect from "../../../crates/cog-market/catalog/guides/vision-detect.json";
 import wakeWord from "../../../crates/cog-market/catalog/guides/wake-word.json";
 
@@ -49,6 +50,7 @@ export const GUIDES: Record<string, unknown> = {
   "sound-detect": soundDetect as unknown,
   "spectrum": spectrum as unknown,
   "tts": tts as unknown,
+  "virtual-pad-out": virtualPadOut as unknown,
   "vision-detect": visionDetect as unknown,
   "wake-word": wakeWord as unknown,
 };
