@@ -1,0 +1,16 @@
+[package]
+name = "cog-ring-core"
+description = "Durable, ordered ring buffer (slot files, hashed records, durable cursor) for the ring cog; storage behind a trait so it builds for wasm32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sha2 = "0.10"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
